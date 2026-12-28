@@ -1,0 +1,13 @@
+# /etc/systemd/system/boi-saffron-autodeploy.timer
+# Bật: systemctl daemon-reload && systemctl enable --now boi-saffron-autodeploy.timer
+# Xem lịch: systemctl list-timers --all | grep boi-saffron
+[Unit]
+Description=Kiem tra commit moi nhanh vps moi 1 phut de tu dong deploy Boi Saffron Order Hub
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=5s
+Unit=boi-saffron-autodeploy.service
+
+[Install]
+WantedBy=timers.target

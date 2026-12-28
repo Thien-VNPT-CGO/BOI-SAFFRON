@@ -9,6 +9,7 @@
 | Thư mục app | `/opt/boi-saffron` (git clone nhánh `vps`) |
 | Cổng nội bộ | `127.0.0.1:3100` (Next.js `next start`, không mở ra ngoài) |
 | Dịch vụ | systemd `boi-saffron.service` |
+| Tự động deploy | systemd timer `boi-saffron-autodeploy.timer` (mỗi phút kiểm tra nhánh `vps`; có commit mới thì chạy `deploy/deploy-vps.sh`) |
 | Reverse proxy | nginx site `/etc/nginx/sites-available/boi-saffron` + HTTPS Let's Encrypt (certbot) |
 | Dữ liệu thật | `/opt/boi-saffron/prisma/dev.db` + `/opt/boi-saffron/.env` (copy qua SSH, **không** nằm trên GitHub) |
 
@@ -16,7 +17,9 @@
 
 | File | Mục đích |
 |---|---|
-| `deploy-vps.sh` | Cập nhật code từ nhánh `vps`, `npm ci`, `prisma generate`, `next build`, khởi động lại service. Không đụng `.env` và `prisma/dev.db`. |
+| `deploy-vps.sh` | Cập nhật code từ nhánh `vps`, `npm ci`, `prisma generate`, `next build`, khởi động lại service. Không đụng `.env` và `prisma/dev.db`. Có khóa chống chạy chồng và tự khôi phục bản build cũ nếu build/khởi động lỗi. |
+| `auto-deploy-vps.sh` | Kiểm tra `origin/vps` mỗi phút, có commit mới thì gọi `deploy-vps.sh`; ghi trạng thái vào `/var/lib/boi-saffron-autodeploy/state`, log build vào `/var/log/boi-saffron-autodeploy.log`. |
+| `boi-saffron-autodeploy.service` + `.timer` | Unit systemd oneshot chạy `auto-deploy-vps.sh` mỗi phút (`OnCalendar=*:*:00`). |
 | `boi-saffron.service` | Unit systemd chạy `next start` tại `127.0.0.1:3100`. |
 | `nginx-boi-saffron.conf` | Cấu hình nginx reverse proxy cho `boi-saffron.duckdns.org` (certbot tự thêm HTTPS + chuyển hướng). |
 | `env.example` | Mẫu `.env` (chỉ tên biến, không có khóa thật). |
@@ -56,17 +59,61 @@ certbot --nginx -d boi-saffron.duckdns.org --redirect --non-interactive --agree-
 
 ## 4. Cập nhật phiên bản mới
 
-```bash
-# Trên máy local: push code mới lên nhánh vps
-git checkout vps
-git merge main        # hoặc commit trực tiếp
-git push origin vps
+### 4.1. Tự động deploy khi push nhánh `vps` (đã bật)
 
+- Timer systemd `boi-saffron-autodeploy.timer` chạy mỗi phút, gọi `deploy/auto-deploy-vps.sh` (qua service `boi-saffron-autodeploy.service`).
+- Mỗi lần chạy, script chỉ gọi `git ls-remote origin refs/heads/vps` (đọc, repo public, không cần token) để lấy commit mới nhất rồi so với trạng thái trong `/var/lib/boi-saffron-autodeploy/state`:
+  - Trùng commit đã deploy thành công → không làm gì.
+  - Có commit mới → gọi `deploy/deploy-vps.sh`: fetch + `reset --hard origin/vps` (không đụng `.env`, `prisma/dev.db`), `npm ci`, `prisma generate`, `next build`, khởi động lại `boi-saffron`.
+- Trước khi build, bản `.next` hiện tại được sao lưu ra `/var/cache/boi-saffron/next-prev`; nếu build/khởi động lỗi, script tự khôi phục bản cũ và bật lại service.
+- Có khóa `flock`: timer không chạy chồng; nếu đang chạy tay `deploy-vps.sh` thì auto-deploy tự bỏ qua lượt đó và thử lại phút sau.
+- Nếu deploy lỗi, trạng thái ghi `failed` cho commit đó và **không tự thử lại mãi** (tránh lặp build lỗi mỗi phút) cho tới khi có commit mới hơn hoặc xoá file state.
+
+Cài đặt (đã thực hiện trên VPS):
+
+```bash
+cp /opt/boi-saffron/deploy/boi-saffron-autodeploy.service /opt/boi-saffron/deploy/boi-saffron-autodeploy.timer /etc/systemd/system/
+chmod +x /opt/boi-saffron/deploy/auto-deploy-vps.sh /opt/boi-saffron/deploy/deploy-vps.sh
+systemctl daemon-reload
+systemctl enable --now boi-saffron-autodeploy.timer
+```
+
+Quy trình từ máy local chỉ còn 1 bước:
+
+```bash
+git checkout vps && git merge main && git push origin vps
+# Trong vòng ~1 phút VPS tự build và chạy bản mới (site tạm nghỉ ~2-4 phút trong lúc build).
+```
+
+Kiểm tra trên VPS:
+
+```bash
+systemctl list-timers --all | grep boi-saffron-autodeploy      # lịch chạy timer
+journalctl -u boi-saffron-autodeploy.service -n 40 --no-pager  # log các lần kiểm tra/deploy
+tail -n 80 /var/log/boi-saffron-autodeploy.log                 # chi tiết build lần gần nhất
+cat /var/lib/boi-saffron-autodeploy/state                      # LAST_SHA / LAST_STATUS
+```
+
+Xử lý khi cần:
+
+```bash
+# Deploy lỗi -> xem log, sửa code rồi push commit mới; hoặc thử lại chính commit đó:
+rm -f /var/lib/boi-saffron-autodeploy/state        # timer sẽ thử lại ở phút kế tiếp
+bash /opt/boi-saffron/deploy/deploy-vps.sh         # hoặc chạy tay ngay
+
+# Tạm tắt / bật lại tự động deploy:
+systemctl disable --now boi-saffron-autodeploy.timer
+systemctl enable --now boi-saffron-autodeploy.timer
+```
+
+### 4.2. Deploy thủ công
+
+```bash
 # Trên VPS
 bash /opt/boi-saffron/deploy/deploy-vps.sh
 ```
 
-Script tự động dừng service, build lại và khởi động lại; `.env` + `prisma/dev.db` được giữ nguyên.
+Cả hai cách đều dùng chung `deploy-vps.sh`: dừng service, build lại và khởi động lại; `.env` + `prisma/dev.db` được giữ nguyên.
 
 ## 5. Vận hành & kiểm tra
 
@@ -114,4 +161,5 @@ Nên đặt cron sao lưu hằng ngày, ví dụ `0 2 * * * sqlite3 /opt/boi-saf
 | Trang lỗi 500 | Xem log `journalctl`; kiểm tra quyền/định dạng `prisma/dev.db`, `.env`; thử `cd /opt/boi-saffron && npx prisma generate`. |
 | Đồng bộ website không chạy | Kiểm tra log service, mở **Liên kết Website** trên web để xem trạng thái/lịch sử đồng bộ; đảm bảo service chạy bằng `next start` (instrumentation timer hoạt động ở Node runtime). |
 | Hết RAM khi build (`JavaScript heap out of memory`) | VPS có 3,8 GB RAM + 6 GB swap; script đặt `NODE_OPTIONS="--max-old-space-size=4096"` để bước lint/type-check đủ bộ nhớ. Không hạ về 2048 vì sẽ OOM ở bước "Linting and checking validity of types". |
+| Push nhánh `vps` nhưng VPS chưa tự cập nhật | Đợi ~1 phút rồi kiểm tra `systemctl list-timers --all \| grep boi-saffron-autodeploy`, `cat /var/lib/boi-saffron-autodeploy/state`, `journalctl -u boi-saffron-autodeploy.service -n 40 --no-pager`. Nếu state là `failed` cho commit hiện tại: xem `/var/log/boi-saffron-autodeploy.log`, sửa lỗi rồi push commit mới hoặc `rm -f /var/lib/boi-saffron-autodeploy/state` để thử lại. |
 | Chứng chỉ hết hạn | `certbot renew --dry-run` rồi `certbot renew`. |

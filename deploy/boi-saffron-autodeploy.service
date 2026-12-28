@@ -1,0 +1,15 @@
+# /etc/systemd/system/boi-saffron-autodeploy.service
+# Chạy 1 lần mỗi phút (theo timer boi-saffron-autodeploy.timer):
+# kiểm tra nhánh vps trên GitHub, nếu có commit mới thì gọi deploy/auto-deploy-vps.sh.
+[Unit]
+Description=Boi Saffron Order Hub - tu dong deploy khi nhanh vps co commit moi
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/boi-saffron
+ExecStart=/opt/boi-saffron/deploy/auto-deploy-vps.sh
+TimeoutStartSec=900
+Nice=5
