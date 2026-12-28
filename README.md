@@ -23,11 +23,15 @@ Web app quản lý đơn hàng Tết tập trung cho thương hiệu **Bối Saf
 
 ```bash
 npm install
-cp deploy/env.example .env        # điền DATABASE_URL, CONFIG_GATE_PASSWORD... (không commit .env)
+# Tạo file .env (KHÔNG commit) với tối thiểu các dòng sau:
+#   DATABASE_URL="file:./dev.db"
+#   CONFIG_GATE_PASSWORD="..."      # mật khẩu bảo vệ 3 chức năng cấu hình, nên đổi khác mặc định
 npx prisma db push                # tạo CSDL SQLite
 npm run db:seed                   # (tùy chọn) dữ liệu mẫu
 npm run dev                       # http://localhost:3000
 ```
+
+> File mẫu đầy đủ `deploy/env.example` nằm ở nhánh `vps` (cùng bộ file triển khai VPS).
 
 Tạo/đặt lại mật khẩu admin: `npm run auth:reset-admin` (mật khẩu mới hiển thị trên terminal và trang `/login` cho tới khi đổi).
 
