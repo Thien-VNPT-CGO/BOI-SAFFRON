@@ -1045,6 +1045,19 @@ function isOrderListHtml(html: string): boolean {
   );
 }
 
+/**
+ * Trang tổng quan (/@admin/) cũng có formfilter + chữ "Danh sách đơn hàng gần nhất",
+ * nên nếu tài khoản không có quyền vào module đơn hàng, website sẽ chuyển hướng về đây.
+ * Cần nhận diện để báo lỗi rõ ràng thay vì coi như danh sách có 0 đơn.
+ */
+function isAdminDashboardHtml(html: string): boolean {
+  const text = stripHtml(html);
+  return (
+    /Danh\s+sách\s+đơn\s+hàng\s+gần\s+nhất/i.test(text) ||
+    /modulePage\s*=\s*['"]\?mod=order&act=statistical['"]/i.test(html)
+  );
+}
+
 interface WebsiteSession {
   jar: CookieJar;
 }
@@ -1266,6 +1279,12 @@ async function fetchOrderListPage(cfg: WebsiteConfig, page: number): Promise<Web
     { mod: "order", menu: "12.6", page: String(page) },
     20000
   );
+  if (isAdminDashboardHtml(html)) {
+    throw new WebsiteError(
+      "Tài khoản quản trị website không có quyền truy cập mục Quản lý đơn hàng (website chuyển về trang tổng quan). Vui lòng cấp quyền Quản lý đơn hàng cho tài khoản này hoặc dùng tài khoản quản trị có quyền xem đơn hàng.",
+      "ORDER_PERMISSION_DENIED"
+    );
+  }
   if (!isOrderListHtml(html)) {
     throw new WebsiteError(
       "Không nhận diện được trang danh sách đơn hàng. Vui lòng kiểm tra lại link quản trị website.",
