@@ -1,0 +1,47 @@
+import { redirect } from "next/navigation";
+import { prisma } from "@/lib/prisma";
+import { getCurrentUser } from "@/lib/auth";
+import OrdersDashboard, { SerializedOrder } from "@/components/OrdersDashboard";
+import { CustomerType, OrderSource, OrderStatus, PaymentStatus } from "@/lib/constants";
+
+export const dynamic = "force-dynamic";
+
+export default async function HomePage() {
+  // Bắt buộc đăng nhập: chưa có phiên hợp lệ → chuyển về trang /login
+  const user = await getCurrentUser();
+  if (!user) redirect("/login");
+
+  const rows = await prisma.order.findMany({
+    orderBy: [{ deliveryDate: "asc" }, { createdAt: "desc" }],
+  });
+
+  const initialOrders: SerializedOrder[] = rows.map((o) => ({
+    id: o.id,
+    orderCode: o.orderCode,
+    customerType: o.customerType as CustomerType,
+    source: o.source as OrderSource,
+    salesRep: o.salesRep,
+    deliveryDate: o.deliveryDate ? o.deliveryDate.toISOString() : null,
+    deliveryNote: o.deliveryNote,
+    paymentStatus: o.paymentStatus as PaymentStatus,
+    orderStatus: o.orderStatus as OrderStatus,
+    totalAmount: o.totalAmount,
+    depositAmount: o.depositAmount,
+    remainingAmount: o.remainingAmount,
+    customerName: o.customerName,
+    phone: o.phone,
+    address: o.address,
+    itemsSummary: o.itemsSummary,
+    notes: o.notes,
+    companyName: o.companyName,
+    taxCode: o.taxCode,
+    contractNumber: o.contractNumber,
+    contractUrl: o.contractUrl,
+    vatIssued: o.vatIssued,
+    sheetName: o.sheetName,
+    syncStatus: o.syncStatus,
+    createdAt: o.createdAt.toISOString(),
+  }));
+
+  return <OrdersDashboard initialOrders={initialOrders} initialUser={user} />;
+}

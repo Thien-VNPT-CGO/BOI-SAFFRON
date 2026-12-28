@@ -1,0 +1,131 @@
+@import "tailwindcss";
+
+:root {
+  --background: #f8fafc;
+  --foreground: #0f172a;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+/* Khung danh sách đơn hàng cố định: thanh cuộn mảnh, tinh gọn nằm trong khung */
+.orders-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+.orders-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.orders-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.orders-scroll::-webkit-scrollbar-thumb {
+  background-color: #cbd5e1;
+  border-radius: 9999px;
+}
+.orders-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: #94a3b8;
+}
+.orders-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* In ấn báo cáo doanh thu: giữ đúng màu thương hiệu, ẩn thanh điều hướng & nút thao tác */
+.print-exact {
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 9mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+  }
+
+  header,
+  footer,
+  nav[aria-label="Chế độ xem"],
+  .report-no-print {
+    display: none !important;
+  }
+
+  main {
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  #revenue-report {
+    display: block !important;
+  }
+
+  #revenue-report > :not([hidden]) ~ :not([hidden]) {
+    margin-top: 14px !important;
+  }
+
+  #revenue-report > section {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    box-shadow: none !important;
+  }
+
+  #revenue-report > section:first-child {
+    border-radius: 12px !important;
+  }
+
+  #revenue-report section[class*="bg-white"] {
+    box-shadow: none !important;
+    border-color: #dbe2ea !important;
+  }
+
+  /*
+   * Khổ in A4 ngang rộng ~1055px (nhỏ hơn breakpoint xl = 1280px), nên các lưới
+   * nhiều cột kiểu màn hình lớn sẽ bị dồn thành 1 cột và kéo dài báo cáo.
+   * Giữ bố cục nhiều cột khi in để báo cáo gọn, đúng chuẩn văn bản kế toán.
+   */
+  #revenue-report .report-grid-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    gap: 12px !important;
+  }
+
+  #revenue-report .report-grid-6 {
+    grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+
+  #revenue-report .report-grid-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 14px !important;
+  }
+
+  #revenue-report .report-grid-5 {
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+    gap: 14px !important;
+  }
+
+  #revenue-report .report-col-2 {
+    grid-column: span 2 / span 2 !important;
+  }
+
+  #revenue-report .report-col-3 {
+    grid-column: span 3 / span 3 !important;
+  }
+
+  /* Bảng co vừa khổ in, không cắt cột */
+  #revenue-report table {
+    min-width: 0 !important;
+  }
+
+  #revenue-report .overflow-x-auto {
+    overflow: visible !important;
+  }
+}

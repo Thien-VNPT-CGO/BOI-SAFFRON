@@ -1,0 +1,1639 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  BarChart3,
+  Building2,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  ClipboardList,
+  Clock,
+  FileSpreadsheet,
+  Filter,
+  Globe,
+  KeyRound,
+  Link2,
+  Loader2,
+  LogOut,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  Sparkles,
+  StickyNote,
+  Store,
+  Truck,
+  Users,
+  Wallet,
+  X,
+} from "lucide-react";
+import SheetSettingsModal from "@/components/SheetSettingsModal";
+import HaravanConnectModal from "@/components/HaravanConnectModal";
+import WebsiteConnectModal from "@/components/WebsiteConnectModal";
+import ChangePasswordModal from "@/components/ChangePasswordModal";
+import ConfigGateModal, { type ConfigGateFeature } from "@/components/ConfigGateModal";
+import RevenueReport from "@/components/RevenueReport";
+import type { SafeUser } from "@/lib/auth";
+import {
+  BRAND_NAME,
+  COMPANY_ADDRESS,
+  COMPANY_NAME,
+  SEASON_LABEL,
+} from "@/lib/brand";
+import {
+  CustomerType,
+  ORDER_STATUS_META,
+  OrderSource,
+  OrderStatus,
+  PAYMENT_STATUS_META,
+  PaymentStatus,
+  SOURCE_LABELS,
+  formatDateVN,
+  formatVND,
+  getDeliveryUrgency,
+} from "@/lib/constants";
+
+export interface SerializedOrder {
+  id: string;
+  orderCode: string;
+  customerType: CustomerType;
+  source: OrderSource;
+  salesRep: string | null;
+  deliveryDate: string | null;
+  deliveryNote: string | null;
+  paymentStatus: PaymentStatus;
+  orderStatus: OrderStatus;
+  totalAmount: number;
+  depositAmount: number;
+  remainingAmount: number;
+  customerName: string;
+  phone: string;
+  address: string | null;
+  itemsSummary: string;
+  notes: string | null;
+  companyName: string | null;
+  taxCode: string | null;
+  contractNumber: string | null;
+  contractUrl: string | null;
+  vatIssued: boolean;
+  sheetName: string;
+  syncStatus: string;
+  createdAt: string;
+}
+
+interface Props {
+  initialOrders: SerializedOrder[];
+  initialUser: SafeUser;
+}
+
+/** Số đơn hàng hiển thị trên mỗi trang của bảng Quản lý đơn hàng */
+const ORDERS_PER_PAGE = 50;
+
+type PageItem = number | "start-ellipsis" | "end-ellipsis";
+
+/** Tạo danh sách số trang gọn gàng: 1 … (current-1) current (current+1) … cuối */
+function buildPageItems(current: number, total: number): PageItem[] {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const items: PageItem[] = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) items.push("start-ellipsis");
+  for (let p = start; p <= end; p++) items.push(p);
+  if (end < total - 1) items.push("end-ellipsis");
+  items.push(total);
+  return items;
+}
+
+const PAGE_ARROW_CLASS =
+  "h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition enabled:hover:border-rose-200 enabled:hover:bg-rose-50 enabled:hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-40";
+
+export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
+  const [orders, setOrders] = useState<SerializedOrder[]>(initialOrders);
+  const [user, setUser] = useState<SafeUser>(initialUser);
+  // Bắt buộc đổi mật khẩu ngay sau lần đăng nhập đầu tiên bằng mật khẩu tự sinh
+  const [showChangePassword, setShowChangePassword] = useState(initialUser.mustChangePassword);
+  const [changePasswordForced, setChangePasswordForced] = useState(initialUser.mustChangePassword);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [view, setView] = useState<"ORDERS" | "REPORT">("ORDERS");
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshLock = useRef(false);
+  const [activeTab, setActiveTab] = useState<"ALL" | "RETAIL" | "CORPORATE">("ALL");
+  const [search, setSearch] = useState("");
+  const [sourceFilter, setSourceFilter] = useState<string>("ALL");
+  const [paymentFilter, setPaymentFilter] = useState<string>("ALL");
+  const [statusFilter, setStatusFilter] = useState<string>("ALL");
+  const [dateFilter, setDateFilter] = useState<"ALL" | "OVERDUE" | "TODAY" | "TOMORROW">("ALL");
+  const [page, setPage] = useState(1);
+  const tableWrapRef = useRef<HTMLDivElement>(null);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showHaravanModal, setShowHaravanModal] = useState(false);
+  const [showWebsiteModal, setShowWebsiteModal] = useState(false);
+  // Chức năng cấu hình đang chờ người dùng nhập mật khẩu (null = không hiện hộp thoại khóa)
+  const [configGateFeature, setConfigGateFeature] = useState<ConfigGateFeature | null>(null);
+  const [syncingOneId, setSyncingOneId] = useState<string | null>(null);
+
+  const refreshOrders = useCallback(async (options?: { manual?: boolean }) => {
+    if (refreshLock.current) return;
+    refreshLock.current = true;
+    if (options?.manual) setRefreshing(true);
+    try {
+      const res = await fetch("/api/orders", { cache: "no-store" });
+      if (res.status === 401) {
+        window.location.assign("/login");
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        setOrders(data.orders || []);
+        setLastUpdatedAt(new Date());
+      }
+    } catch {
+      // Bỏ qua lỗi mạng tạm thời — lần đồng bộ realtime kế tiếp sẽ tự thử lại
+    } finally {
+      refreshLock.current = false;
+      if (options?.manual) setRefreshing(false);
+    }
+  }, []);
+
+  // Đồng bộ realtime: tự làm mới mỗi 10 giây + khi quay lại tab / focus cửa sổ
+  useEffect(() => {
+    setLastUpdatedAt(new Date());
+    const tick = () => {
+      if (document.visibilityState === "visible") void refreshOrders();
+    };
+    const interval = window.setInterval(tick, 10_000);
+    const onFocus = () => tick();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void refreshOrders();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [refreshOrders]);
+
+  // Hỗ trợ mở thẳng tab báo cáo qua đường dẫn ?tab=report
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    if (tab === "report") setView("REPORT");
+  }, []);
+
+  function switchView(next: "ORDERS" | "REPORT") {
+    setView(next);
+    const url = new URL(window.location.href);
+    if (next === "REPORT") url.searchParams.set("tab", "report");
+    else url.searchParams.delete("tab");
+    window.history.replaceState(null, "", url.toString());
+    if (next === "REPORT") void refreshOrders();
+  }
+
+  function openChangePassword() {
+    setChangePasswordForced(false);
+    setShowChangePassword(true);
+  }
+
+  // Ba chức năng "Liên kết Website", "Liên kết Haravan" và "Cài đặt Google Sheet"
+  // luôn yêu cầu nhập mật khẩu trước khi mở
+  function requestConfigAccess(feature: ConfigGateFeature) {
+    setConfigGateFeature(feature);
+  }
+
+  function handleConfigUnlocked() {
+    const feature = configGateFeature;
+    setConfigGateFeature(null);
+    if (feature === "website") setShowWebsiteModal(true);
+    else if (feature === "haravan") setShowHaravanModal(true);
+    else if (feature === "sheets") setShowSettingsModal(true);
+  }
+
+  // Khóa lại ngay khi đóng modal cấu hình để lần mở sau phải nhập mật khẩu lại
+  async function lockConfigAccess() {
+    try {
+      await fetch("/api/settings/unlock", { method: "DELETE" });
+    } catch {
+      // Mất mạng: cookie mở khóa ngắn hạn (30 phút) vẫn tự hết hạn trên server
+    }
+  }
+
+  function closeConfigModal(feature: ConfigGateFeature) {
+    if (feature === "website") setShowWebsiteModal(false);
+    else if (feature === "haravan") setShowHaravanModal(false);
+    else setShowSettingsModal(false);
+    void lockConfigAccess();
+  }
+
+  async function handleLogout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Kể cả khi lỗi mạng, vẫn chuyển về trang đăng nhập để đăng nhập lại
+    } finally {
+      window.location.assign("/login");
+    }
+  }
+
+  async function syncSingleOrder(orderId: string) {
+    setSyncingOneId(orderId);
+    try {
+      const res = await fetch("/api/sync/sheets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "sync_one", orderId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || "Chưa cấu hình Google Sheets. Hãy mở Cài đặt Sheet để kết nối.");
+        requestConfigAccess("sheets");
+      } else {
+        await refreshOrders();
+      }
+    } finally {
+      setSyncingOneId(null);
+    }
+  }
+
+  // Create form state
+  const [formData, setFormData] = useState({
+    customerType: "RETAIL" as CustomerType,
+    source: "FACEBOOK" as OrderSource,
+    salesRep: "",
+    deliveryDate: new Date().toISOString().slice(0, 10),
+    deliveryNote: "",
+    paymentStatus: "COD" as PaymentStatus,
+    orderStatus: "NEW" as OrderStatus,
+    totalAmount: "",
+    depositAmount: "",
+    customerName: "",
+    phone: "",
+    address: "",
+    itemsSummary: "",
+    companyName: "",
+    taxCode: "",
+    contractNumber: "",
+    notes: "",
+  });
+  const [creating, setCreating] = useState(false);
+
+  const stats = useMemo(() => {
+    const activeOrders = orders.filter((o) => o.orderStatus !== "CANCELLED");
+    let dueToday = 0;
+    let dueTomorrow = 0;
+    let overdue = 0;
+    let totalRevenue = 0;
+    let totalRemaining = 0;
+    let retailCount = 0;
+    let corporateCount = 0;
+
+    for (const o of activeOrders) {
+      if (o.customerType === "RETAIL") retailCount++;
+      else corporateCount++;
+
+      totalRevenue += o.totalAmount;
+      totalRemaining += o.remainingAmount;
+
+      const urgency = getDeliveryUrgency(o.deliveryDate, o.orderStatus);
+      if (urgency === "TODAY") dueToday++;
+      if (urgency === "TOMORROW") dueTomorrow++;
+      if (urgency === "OVERDUE") overdue++;
+    }
+
+    return {
+      total: activeOrders.length,
+      retailCount,
+      corporateCount,
+      dueToday,
+      dueTomorrow,
+      overdue,
+      totalRevenue,
+      totalRemaining,
+    };
+  }, [orders]);
+
+  const filteredOrders = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (activeTab !== "ALL" && o.customerType !== activeTab) return false;
+      if (sourceFilter !== "ALL" && o.source !== sourceFilter) return false;
+      if (paymentFilter !== "ALL" && o.paymentStatus !== paymentFilter) return false;
+      if (statusFilter !== "ALL" && o.orderStatus !== statusFilter) return false;
+
+      if (dateFilter !== "ALL") {
+        const urgency = getDeliveryUrgency(o.deliveryDate, o.orderStatus);
+        if (urgency !== dateFilter) return false;
+      }
+
+      if (q) {
+        const hay = [
+          o.orderCode,
+          o.customerName,
+          o.phone,
+          o.companyName || "",
+          o.itemsSummary,
+          o.salesRep || "",
+          o.notes || "",
+          o.deliveryNote || "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+
+      return true;
+    });
+  }, [orders, activeTab, sourceFilter, paymentFilter, statusFilter, dateFilter, search]);
+
+  // Phân trang phía client: mỗi trang tối đa ORDERS_PER_PAGE đơn
+  const totalPages = Math.max(1, Math.ceil(filteredOrders.length / ORDERS_PER_PAGE));
+  const currentPage = Math.min(page, totalPages);
+  const pageStartIndex = (currentPage - 1) * ORDERS_PER_PAGE;
+  const paginatedOrders = filteredOrders.slice(pageStartIndex, pageStartIndex + ORDERS_PER_PAGE);
+  const firstVisible = filteredOrders.length === 0 ? 0 : pageStartIndex + 1;
+  const lastVisible = Math.min(pageStartIndex + ORDERS_PER_PAGE, filteredOrders.length);
+  const pageItems = buildPageItems(currentPage, totalPages);
+
+  // Đổi bộ lọc / tab / từ khóa tìm kiếm → quay về trang 1 và cuộn khung về đầu danh sách
+  useEffect(() => {
+    setPage(1);
+    if (tableWrapRef.current) tableWrapRef.current.scrollTop = 0;
+  }, [activeTab, search, sourceFilter, paymentFilter, statusFilter, dateFilter]);
+
+  // Nếu dữ liệu realtime thay đổi làm số trang giảm (xóa đơn, đồng bộ mới…) → kẹp trang hiện tại
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(totalPages);
+      if (tableWrapRef.current) tableWrapRef.current.scrollTop = 0;
+    }
+  }, [page, totalPages]);
+
+  function goToPage(next: number) {
+    const target = Math.min(Math.max(1, next), totalPages);
+    if (target === currentPage) return;
+    setPage(target);
+    const el = tableWrapRef.current;
+    if (el) {
+      // Sang trang mới: cuộn bên trong khung về đầu (đầu danh sách + cột đầu tiên trên mobile)
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+      // Đưa cả khung bảng lên ngay dưới thanh tiêu đề (trên desktop header được sticky ~146px)
+      // để hàng tiêu đề cột và thanh phân trang luôn nhìn thấy đầy đủ.
+      const headerEl = document.querySelector("header");
+      const stickyHeader = window.matchMedia?.("(min-width: 1024px)").matches;
+      const offset = (stickyHeader && headerEl ? headerEl.getBoundingClientRect().height : 0) + 12;
+      const top = el.getBoundingClientRect().top + window.scrollY - offset;
+      const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      window.scrollTo({ top: Math.max(0, top), behavior: reduceMotion ? "auto" : "smooth" });
+    }
+  }
+
+  async function quickUpdate(id: string, patch: Record<string, unknown>): Promise<boolean> {
+    setUpdatingId(id);
+    try {
+      const res = await fetch(`/api/orders/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) throw new Error("Cập nhật thất bại");
+      const { order } = await res.json();
+      setOrders((prev) => prev.map((item) => (item.id === id ? order : item)));
+      setLastUpdatedAt(new Date());
+      return true;
+    } catch (e) {
+      alert("Không thể cập nhật đơn hàng. Vui lòng thử lại.");
+      console.error(e);
+      return false;
+    } finally {
+      setUpdatingId(null);
+    }
+  }
+
+  async function handleCreateOrder(e: React.FormEvent) {
+    e.preventDefault();
+    setCreating(true);
+    try {
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...formData,
+          totalAmount: Number(formData.totalAmount) || 0,
+          depositAmount: Number(formData.depositAmount) || 0,
+        }),
+      });
+      if (!res.ok) throw new Error("Tạo đơn thất bại");
+      const { order } = await res.json();
+      setOrders((prev) => [order, ...prev]);
+      setPage(1); // Đơn mới được thêm lên đầu danh sách → về trang 1 để thấy ngay
+      if (tableWrapRef.current) tableWrapRef.current.scrollTop = 0;
+      setLastUpdatedAt(new Date());
+      setShowCreateModal(false);
+      setFormData({
+        customerType: "RETAIL",
+        source: "FACEBOOK",
+        salesRep: "",
+        deliveryDate: new Date().toISOString().slice(0, 10),
+        deliveryNote: "",
+        paymentStatus: "COD",
+        orderStatus: "NEW",
+        totalAmount: "",
+        depositAmount: "",
+        customerName: "",
+        phone: "",
+        address: "",
+        itemsSummary: "",
+        companyName: "",
+        taxCode: "",
+        contractNumber: "",
+        notes: "",
+      });
+    } catch (err) {
+      alert("Lỗi khi tạo đơn hàng mới.");
+      console.error(err);
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      {/* Top Header */}
+      <header className="relative z-20 border-b border-slate-200 bg-white/95 backdrop-blur lg:sticky lg:top-0">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-rose-800 via-rose-600 to-amber-500 text-white shadow-sm">
+              <Store className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-xl font-extrabold tracking-tight text-rose-800">
+                  {BRAND_NAME}
+                </h1>
+                <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                  Order Hub
+                </span>
+                <span className="rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-700">
+                  {SEASON_LABEL}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] leading-snug text-slate-600">
+                <span className="font-bold uppercase tracking-wide text-slate-800">
+                  {COMPANY_NAME}
+                </span>
+                <span className="mx-1.5 text-slate-300">•</span>
+                <span>Trụ sở: {COMPANY_ADDRESS}</span>
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Tổng hợp Web boisaffron.vn · Sale Haravan · Facebook · Hợp đồng Zalo → Đồng bộ realtime 2 Google Sheets
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => requestConfigAccess("website")}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 cursor-pointer"
+            >
+              <Globe className="h-4 w-4" />
+              <span>Liên kết Website</span>
+            </button>
+            <button
+              onClick={() => requestConfigAccess("haravan")}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-700 transition hover:bg-sky-100 cursor-pointer"
+            >
+              <Link2 className="h-4 w-4" />
+              <span>Liên kết Haravan</span>
+            </button>
+            <button
+              onClick={() => requestConfigAccess("sheets")}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 cursor-pointer"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              <span>Cài đặt Google Sheet</span>
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={() => setShowCreateModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-rose-700 cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+              Tạo đơn mới
+            </button>
+
+            {/* Tài khoản đang đăng nhập */}
+            <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
+              <span
+                title={`Đang đăng nhập: ${user.username}`}
+                className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-xs font-bold uppercase text-amber-300"
+              >
+                {user.username.slice(0, 1)}
+              </span>
+              <span className="hidden max-w-[110px] truncate px-1 text-xs font-semibold text-slate-700 sm:inline">
+                {user.displayName || user.username}
+              </span>
+              <button
+                type="button"
+                onClick={openChangePassword}
+                title="Đổi mật khẩu"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-white hover:text-rose-700"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Đổi mật khẩu</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                disabled={loggingOut}
+                title="Đăng xuất"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-white hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {loggingOut ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <LogOut className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden md:inline">Đăng xuất</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+        {/* Chuyển chế độ xem: Đơn hàng | Báo cáo doanh thu kế toán */}
+        <nav
+          aria-label="Chế độ xem"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-2 shadow-xs"
+        >
+          <div className="flex items-center gap-1.5 rounded-xl bg-slate-100/80 p-1">
+            <button
+              type="button"
+              onClick={() => switchView("ORDERS")}
+              aria-current={view === "ORDERS" ? "page" : undefined}
+              className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition ${
+                view === "ORDERS"
+                  ? "bg-white text-rose-800 shadow-sm ring-1 ring-slate-200/70"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <ClipboardList className="h-4 w-4" />
+              Quản lý đơn hàng
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                  view === "ORDERS" ? "bg-rose-50 text-rose-700" : "bg-white/70 text-slate-500"
+                }`}
+              >
+                {orders.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => switchView("REPORT")}
+              aria-current={view === "REPORT" ? "page" : undefined}
+              className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition ${
+                view === "REPORT"
+                  ? "bg-gradient-to-r from-rose-800 to-rose-600 text-white shadow-sm"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <BarChart3 className="h-4 w-4" />
+              Báo cáo doanh thu
+              <span
+                className={`hidden rounded-full px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wide sm:inline ${
+                  view === "REPORT" ? "bg-white/20 text-amber-100" : "bg-amber-100 text-amber-800"
+                }`}
+              >
+                Kế toán
+              </span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 text-[11px] text-slate-500">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+              <span className="relative flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-70" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+              </span>
+              Realtime
+            </span>
+            <span className="text-slate-300">•</span>
+            <span>
+              Tự đồng bộ mỗi 10 giây
+              {lastUpdatedAt ? (
+                <>
+                  {" "}
+                  · Cập nhật lúc{" "}
+                  <strong className="font-semibold tabular-nums text-slate-700">
+                    {lastUpdatedAt.toLocaleTimeString("vi-VN", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      second: "2-digit",
+                    })}
+                  </strong>
+                </>
+              ) : null}
+            </span>
+          </div>
+        </nav>
+
+        {view === "REPORT" ? (
+          <RevenueReport
+            orders={orders}
+            lastUpdatedAt={lastUpdatedAt}
+            refreshing={refreshing}
+            onRefresh={() => void refreshOrders({ manual: true })}
+          />
+        ) : (
+          <>
+        {/* 4 KPI Cards */}
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Lịch giao hàng
+              </span>
+              <Calendar className="h-4 w-4 text-rose-600" />
+            </div>
+            <div className="mt-2 flex items-baseline gap-2">
+              <span className="text-2xl font-bold text-slate-900">{stats.dueToday}</span>
+              <span className="text-xs text-slate-500">đơn giao hôm nay</span>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Ngày mai: <strong className="text-slate-700">{stats.dueTomorrow} đơn</strong>
+            </p>
+          </div>
+
+          <div
+            onClick={() => setDateFilter(dateFilter === "OVERDUE" ? "ALL" : "OVERDUE")}
+            className={`cursor-pointer rounded-2xl border p-4 shadow-xs transition ${
+              stats.overdue > 0
+                ? "border-rose-200 bg-rose-50/60 hover:bg-rose-50"
+                : "border-slate-200 bg-white"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wide text-rose-700">
+                Cần xử lý gấp
+              </span>
+              <AlertTriangle className="h-4 w-4 text-rose-600" />
+            </div>
+            <div className="mt-2 flex items-baseline gap-2">
+              <span className="text-2xl font-bold text-rose-700">{stats.overdue}</span>
+              <span className="text-xs text-rose-600">đơn quá hạn giao</span>
+            </div>
+            <p className="mt-1 text-xs text-rose-600/80">
+              Bấm để lọc nhanh các đơn trễ lịch
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Tổng doanh thu
+              </span>
+              <Wallet className="h-4 w-4 text-emerald-600" />
+            </div>
+            <div className="mt-2 text-2xl font-bold text-slate-900">
+              {formatVND(stats.totalRevenue)}
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              {stats.retailCount} Khách lẻ · {stats.corporateCount} Doanh nghiệp
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4 shadow-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wide text-amber-800">
+                Còn phải thu (COD + Công nợ)
+              </span>
+              <Clock className="h-4 w-4 text-amber-600" />
+            </div>
+            <div className="mt-2 text-2xl font-bold text-amber-900">
+              {formatVND(stats.totalRemaining)}
+            </div>
+            <p className="mt-1 text-xs text-amber-800/80">
+              Đã thu/cọc: {formatVND(stats.totalRevenue - stats.totalRemaining)}
+            </p>
+          </div>
+        </section>
+
+        {/* Sheet Tabs + Filters */}
+        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 pt-3">
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setActiveTab("ALL")}
+                className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-semibold transition cursor-pointer ${
+                  activeTab === "ALL"
+                    ? "border-rose-600 text-rose-700"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <Sparkles className="h-4 w-4" />
+                Tất cả ({orders.length})
+              </button>
+              <button
+                onClick={() => setActiveTab("RETAIL")}
+                className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-semibold transition cursor-pointer ${
+                  activeTab === "RETAIL"
+                    ? "border-rose-600 text-rose-700"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <Users className="h-4 w-4" />
+                Sheet Khách lẻ ({orders.filter((o) => o.customerType === "RETAIL").length})
+              </button>
+              <button
+                onClick={() => setActiveTab("CORPORATE")}
+                className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-semibold transition cursor-pointer ${
+                  activeTab === "CORPORATE"
+                    ? "border-rose-600 text-rose-700"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <Building2 className="h-4 w-4" />
+                Sheet Doanh nghiệp ({orders.filter((o) => o.customerType === "CORPORATE").length})
+              </button>
+            </div>
+
+            <div className="pb-2 text-xs text-slate-500">
+              Mẹo: Có thể đổi trực tiếp <strong>Ngày giao</strong>, <strong>TT Thanh toán</strong> và{" "}
+              <strong>TT Đơn hàng</strong> ngay trên bảng.
+            </div>
+          </div>
+
+          {/* Filter Bar */}
+          <div className="grid grid-cols-1 gap-3 border-b border-slate-100 bg-slate-50/70 p-4 md:grid-cols-12">
+            <div className="relative md:col-span-4">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Tìm mã đơn, tên khách, SĐT, công ty, sản phẩm..."
+                className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 md:col-span-2">
+              <Filter className="h-4 w-4 shrink-0 text-slate-400" />
+              <select
+                value={dateFilter}
+                onChange={(e) => setDateFilter(e.target.value as typeof dateFilter)}
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm outline-none focus:border-rose-500"
+              >
+                <option value="ALL">Mọi ngày giao</option>
+                <option value="OVERDUE">Quá hạn giao</option>
+                <option value="TODAY">Giao hôm nay</option>
+                <option value="TOMORROW">Giao ngày mai</option>
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <select
+                value={sourceFilter}
+                onChange={(e) => setSourceFilter(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm outline-none focus:border-rose-500"
+              >
+                <option value="ALL">Tất cả nguồn đơn</option>
+                {Object.entries(SOURCE_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <select
+                value={paymentFilter}
+                onChange={(e) => setPaymentFilter(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm outline-none focus:border-rose-500"
+              >
+                <option value="ALL">Mọi TT thanh toán</option>
+                {Object.entries(PAYMENT_STATUS_META).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm outline-none focus:border-rose-500"
+              >
+                <option value="ALL">Mọi TT đơn hàng</option>
+                {Object.entries(ORDER_STATUS_META).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Orders Table: khung cố định theo màn hình (70vh, tối đa 700px), cuộn dọc bên trong để xem đủ 50 đơn */}
+          <div
+            ref={tableWrapRef}
+            role="region"
+            aria-label="Danh sách đơn hàng"
+            tabIndex={0}
+            className="orders-scroll h-[clamp(380px,70vh,700px)] overflow-auto overscroll-x-contain focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-300"
+          >
+            <table className="w-full min-w-[1180px] border-collapse text-left text-sm">
+              <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_#e2e8f0]">
+                <tr className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  <th className="px-4 py-3">Mã đơn &amp; Nguồn</th>
+                  <th className="px-4 py-3">Khách hàng / Công ty</th>
+                  <th className="px-4 py-3 text-rose-700">1. Ngày giao hàng</th>
+                  <th className="px-4 py-3 text-rose-700">2. Thanh toán</th>
+                  <th className="px-4 py-3 text-rose-700">3. Trạng thái đơn</th>
+                  <th className="px-4 py-3">Ghi chú</th>
+                  <th className="px-4 py-3 text-right">Tổng / Còn thu</th>
+                  <th className="px-4 py-3 text-center">Sheet Sync</th>
+                </tr>
+              </thead>
+              <tbody className="[&>tr+tr>td]:border-t-2 [&>tr+tr>td]:border-slate-200">
+                {filteredOrders.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="px-4 py-12 text-center text-slate-400">
+                      Không có đơn hàng nào khớp bộ lọc hiện tại.
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedOrders.map((order, rowIndex) => {
+                    const urgency = getDeliveryUrgency(order.deliveryDate, order.orderStatus);
+                    const sourceMeta = SOURCE_LABELS[order.source] || SOURCE_LABELS.OTHER;
+                    const paymentMeta = PAYMENT_STATUS_META[order.paymentStatus];
+                    const statusMeta = ORDER_STATUS_META[order.orderStatus];
+                    const dateInputValue = order.deliveryDate
+                      ? new Date(order.deliveryDate).toISOString().slice(0, 10)
+                      : "";
+
+                    return (
+                      <tr
+                        key={order.id}
+                        className={`transition-colors hover:bg-rose-50/50 ${
+                          rowIndex % 2 === 1 ? "bg-slate-100/70" : "bg-white"
+                        } ${updatingId === order.id ? "opacity-60" : ""}`}
+                      >
+                        <td className="px-4 py-3.5 align-top">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-bold text-slate-900">{order.orderCode}</span>
+                            {order.customerType === "CORPORATE" && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                B2B
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            className={`mt-1 inline-block rounded-md border px-2 py-0.5 text-[11px] font-medium ${sourceMeta.badgeClass}`}
+                          >
+                            {sourceMeta.label}
+                          </span>
+                          {order.salesRep && (
+                            <div className="mt-1 text-xs text-slate-500">Sale: {order.salesRep}</div>
+                          )}
+                        </td>
+
+                        <td className="max-w-xs px-4 py-3.5 align-top">
+                          {order.companyName && (
+                            <div className="font-semibold text-amber-900">{order.companyName}</div>
+                          )}
+                          <div className="font-medium text-slate-900">
+                            {order.customerName} · <span className="text-slate-600">{order.phone}</span>
+                          </div>
+                          <div className="mt-0.5 line-clamp-2 text-xs text-slate-500">
+                            {order.itemsSummary}
+                          </div>
+                          {order.contractNumber && (
+                            <div className="mt-1 text-[11px] text-indigo-600">
+                              HĐ: {order.contractNumber} {order.vatIssued ? "· Đã xuất VAT" : "· Chưa VAT"}
+                            </div>
+                          )}
+                        </td>
+
+                        {/* 1. Ngày giao hàng */}
+                        <td className="px-4 py-3.5 align-top">
+                          <input
+                            type="date"
+                            value={dateInputValue}
+                            onChange={(e) => quickUpdate(order.id, { deliveryDate: e.target.value })}
+                            className={`rounded-lg border px-2 py-1 text-xs font-semibold outline-none ${
+                              urgency === "OVERDUE"
+                                ? "border-rose-300 bg-rose-50 text-rose-700"
+                                : urgency === "TODAY"
+                                ? "border-amber-300 bg-amber-50 text-amber-800"
+                                : "border-slate-200 bg-white text-slate-700"
+                            }`}
+                          />
+                          <div className="mt-1 flex items-center gap-1 text-[11px]">
+                            {urgency === "OVERDUE" && (
+                              <span className="font-semibold text-rose-600">Quá hạn giao!</span>
+                            )}
+                            {urgency === "TODAY" && (
+                              <span className="font-semibold text-amber-700">Giao hôm nay</span>
+                            )}
+                            {urgency === "TOMORROW" && (
+                              <span className="font-medium text-sky-700">Giao ngày mai</span>
+                            )}
+                            {urgency === "DONE" && (
+                              <span className="text-emerald-600">Hoàn tất</span>
+                            )}
+                            {urgency === "UPCOMING" && (
+                              <span className="text-slate-500">{formatDateVN(order.deliveryDate)}</span>
+                            )}
+                          </div>
+                          {order.deliveryNote && (
+                            <div className="mt-0.5 max-w-[170px] truncate text-[11px] text-slate-400" title={order.deliveryNote}>
+                              {order.deliveryNote}
+                            </div>
+                          )}
+                        </td>
+
+                        {/* 2. Trạng thái thanh toán */}
+                        <td className="px-4 py-3.5 align-top">
+                          <select
+                            value={order.paymentStatus}
+                            onChange={(e) =>
+                              quickUpdate(order.id, { paymentStatus: e.target.value })
+                            }
+                            className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold outline-none cursor-pointer ${paymentMeta.badgeClass}`}
+                          >
+                            {Object.entries(PAYMENT_STATUS_META).map(([k, v]) => (
+                              <option key={k} value={k} className="bg-white text-slate-800">
+                                {v.label}
+                              </option>
+                            ))}
+                          </select>
+                          {order.depositAmount > 0 && order.remainingAmount > 0 && (
+                            <div className="mt-1 text-[11px] text-slate-500">
+                              Đã cọc: {formatVND(order.depositAmount)}
+                            </div>
+                          )}
+                        </td>
+
+                        {/* 3. Trạng thái đơn hàng */}
+                        <td className="px-4 py-3.5 align-top">
+                          <select
+                            value={order.orderStatus}
+                            onChange={(e) =>
+                              quickUpdate(order.id, { orderStatus: e.target.value })
+                            }
+                            className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold outline-none cursor-pointer ${statusMeta.badgeClass}`}
+                          >
+                            {Object.entries(ORDER_STATUS_META).map(([k, v]) => (
+                              <option key={k} value={k} className="bg-white text-slate-800">
+                                {v.label}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+
+                        {/* Ghi chú đơn hàng — bấm để sửa trực tiếp */}
+                        <td className="px-4 py-3 align-top">
+                          <NoteCell
+                            value={order.notes}
+                            saving={updatingId === order.id}
+                            onSave={(next) => quickUpdate(order.id, { notes: next })}
+                          />
+                        </td>
+
+                        <td className="px-4 py-3.5 text-right align-top">
+                          <div className="font-bold text-slate-900">
+                            {formatVND(order.totalAmount)}
+                          </div>
+                          {order.remainingAmount > 0 ? (
+                            <div className="mt-0.5 text-xs font-semibold text-rose-600">
+                              Còn: {formatVND(order.remainingAmount)}
+                            </div>
+                          ) : (
+                            <div className="mt-0.5 inline-flex items-center gap-1 text-xs font-medium text-emerald-600">
+                              <CheckCircle2 className="h-3.5 w-3.5" /> Đủ tiền
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3.5 text-center align-top">
+                          <div className="whitespace-nowrap text-[11px] font-semibold text-slate-700">
+                            {order.sheetName}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => syncSingleOrder(order.id)}
+                            disabled={syncingOneId === order.id}
+                            title="Bấm để đồng bộ ngay dòng này sang Google Sheet"
+                            className={`mt-1 inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold transition cursor-pointer ${
+                              order.syncStatus === "SYNCED"
+                                ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                : order.syncStatus === "FAILED"
+                                ? "bg-rose-50 text-rose-700 hover:bg-rose-100"
+                                : "bg-amber-50 text-amber-700 hover:bg-amber-100"
+                            }`}
+                          >
+                            <RefreshCw
+                              className={`h-2.5 w-2.5 ${
+                                syncingOneId === order.id ? "animate-spin" : ""
+                              }`}
+                            />
+                            {order.syncStatus === "SYNCED"
+                              ? "Đã đồng bộ"
+                              : order.syncStatus === "FAILED"
+                              ? "Thử lại"
+                              : "Đồng bộ"}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Phân trang: mỗi trang tối đa 50 đơn */}
+          <div className="flex flex-col gap-2.5 border-t border-slate-200 bg-slate-50/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+              {filteredOrders.length === 0 ? (
+                <span>Không có đơn hàng nào khớp bộ lọc hiện tại.</span>
+              ) : (
+                <>
+                  <span>
+                    Hiển thị{" "}
+                    <strong className="font-semibold tabular-nums text-slate-800">
+                      {firstVisible}–{lastVisible}
+                    </strong>{" "}
+                    /{" "}
+                    <strong className="font-semibold tabular-nums text-slate-800">
+                      {filteredOrders.length}
+                    </strong>{" "}
+                    đơn
+                    {filteredOrders.length !== orders.length && (
+                      <span className="text-slate-400"> (lọc từ tổng {orders.length} đơn)</span>
+                    )}
+                  </span>
+                  <span className="text-slate-300">•</span>
+                  <span className="text-slate-400">{ORDERS_PER_PAGE} đơn / trang</span>
+                </>
+              )}
+            </div>
+
+            {filteredOrders.length > 0 && (
+              <div className="flex items-center justify-between gap-3 sm:justify-end">
+                <span className="text-xs text-slate-500 sm:hidden">
+                  Trang <strong className="font-semibold text-slate-800">{currentPage}</strong> /{" "}
+                  {totalPages}
+                </span>
+                <nav aria-label="Phân trang đơn hàng" className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => goToPage(1)}
+                    disabled={currentPage <= 1}
+                    title="Trang đầu"
+                    aria-label="Trang đầu"
+                    className={`hidden sm:inline-flex ${PAGE_ARROW_CLASS}`}
+                  >
+                    <ChevronsLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => goToPage(currentPage - 1)}
+                    disabled={currentPage <= 1}
+                    title="Trang trước"
+                    aria-label="Trang trước"
+                    className={`inline-flex ${PAGE_ARROW_CLASS}`}
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+
+                  <div className="hidden items-center gap-1 sm:flex">
+                    {pageItems.map((item) =>
+                      item === "start-ellipsis" || item === "end-ellipsis" ? (
+                        <span
+                          key={item}
+                          aria-hidden="true"
+                          className="inline-flex h-8 w-6 items-center justify-center text-xs text-slate-400"
+                        >
+                          …
+                        </span>
+                      ) : (
+                        <button
+                          key={item}
+                          type="button"
+                          onClick={() => goToPage(item)}
+                          aria-label={`Trang ${item}`}
+                          aria-current={item === currentPage ? "page" : undefined}
+                          className={`inline-flex h-8 min-w-8 cursor-pointer items-center justify-center rounded-lg border px-2 text-xs font-bold tabular-nums transition ${
+                            item === currentPage
+                              ? "border-rose-600 bg-rose-600 text-white shadow-sm"
+                              : "border-slate-200 bg-white text-slate-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                          }`}
+                        >
+                          {item}
+                        </button>
+                      )
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => goToPage(currentPage + 1)}
+                    disabled={currentPage >= totalPages}
+                    title="Trang sau"
+                    aria-label="Trang sau"
+                    className={`inline-flex ${PAGE_ARROW_CLASS}`}
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => goToPage(totalPages)}
+                    disabled={currentPage >= totalPages}
+                    title="Trang cuối"
+                    aria-label="Trang cuối"
+                    className={`hidden sm:inline-flex ${PAGE_ARROW_CLASS}`}
+                  >
+                    <ChevronsRight className="h-3.5 w-3.5" />
+                  </button>
+                </nav>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Phase Roadmap Banner */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-600 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-slate-800">
+              <Truck className="h-4 w-4 text-rose-600" />
+              Tiến độ tích hợp tự động hóa:
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <span className="rounded-full bg-emerald-100 px-2.5 py-1 font-semibold text-emerald-800">
+                ✓ Phase 1–2: DB + Dashboard + 2 luồng Khách lẻ/Doanh nghiệp
+              </span>
+              <span className="rounded-full bg-emerald-100 px-2.5 py-1 font-semibold text-emerald-800">
+                ✓ Phase 3: Google Sheets Auto-Sync (2 Tab)
+              </span>
+              <span className="rounded-full bg-emerald-100 px-2.5 py-1 font-semibold text-emerald-800">
+                ✓ Haravan API &amp; Webhook Real-time
+              </span>
+              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-600">
+                Còn lại: Email boisaffron.vn + AI Parse Facebook/Zalo B2B
+              </span>
+            </div>
+          </div>
+        </section>
+          </>
+        )}
+      </main>
+
+      {/* Footer thương hiệu & công ty */}
+      <footer className="mt-8 border-t border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-7xl flex-col gap-1.5 px-4 py-5 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <div>
+            <p className="font-semibold text-slate-800">
+              {BRAND_NAME}
+              <span className="mx-1.5 font-normal text-slate-300">|</span>
+              {COMPANY_NAME}
+            </p>
+            <p className="mt-0.5">Trụ sở: {COMPANY_ADDRESS}</p>
+          </div>
+          <p className="text-[11px] text-slate-400">
+            © {new Date().getFullYear()} {BRAND_NAME} — Hệ thống quản lý đơn hàng Tết &amp; đồng bộ Google Sheets realtime
+          </p>
+        </div>
+      </footer>
+
+      {/* Modal đổi mật khẩu (bắt buộc ở lần đăng nhập đầu với mật khẩu tự sinh) */}
+      <ChangePasswordModal
+        open={showChangePassword}
+        forced={changePasswordForced}
+        username={user.username}
+        onClose={() => {
+          if (!user.mustChangePassword) setShowChangePassword(false);
+        }}
+        onChanged={(updatedUser) => setUser(updatedUser)}
+      />
+
+      {/* Hộp thoại nhập mật khẩu bảo vệ 3 chức năng cấu hình */}
+      <ConfigGateModal
+        open={configGateFeature !== null}
+        feature={configGateFeature}
+        onClose={() => setConfigGateFeature(null)}
+        onUnlocked={handleConfigUnlocked}
+      />
+
+      {/* Website boisaffron.vn Connect Modal */}
+      <WebsiteConnectModal
+        open={showWebsiteModal}
+        onClose={() => closeConfigModal("website")}
+        onOrdersUpdated={refreshOrders}
+      />
+
+      {/* Haravan Connect Modal */}
+      <HaravanConnectModal
+        open={showHaravanModal}
+        onClose={() => closeConfigModal("haravan")}
+        onOrdersUpdated={refreshOrders}
+      />
+
+      {/* Google Sheets Settings Modal */}
+      <SheetSettingsModal
+        open={showSettingsModal}
+        onClose={() => closeConfigModal("sheets")}
+        onSynced={refreshOrders}
+      />
+
+      {/* Create Order Modal */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="text-lg font-bold text-slate-900">Tạo đơn hàng mới</h2>
+              <button
+                onClick={() => setShowCreateModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateOrder} className="mt-4 space-y-4 text-sm">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Phân loại Sheet *</label>
+                  <select
+                    value={formData.customerType}
+                    onChange={(e) =>
+                      setFormData({ ...formData, customerType: e.target.value as CustomerType })
+                    }
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2"
+                  >
+                    <option value="RETAIL">Khách lẻ (Sheet Khach_Le)</option>
+                    <option value="CORPORATE">Doanh nghiệp (Sheet Doanh_Nghiep)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Nguồn đơn *</label>
+                  <select
+                    value={formData.source}
+                    onChange={(e) =>
+                      setFormData({ ...formData, source: e.target.value as OrderSource })
+                    }
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2"
+                  >
+                    {Object.entries(SOURCE_LABELS).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {formData.customerType === "CORPORATE" && (
+                <div className="grid grid-cols-1 gap-3 rounded-xl border border-amber-200 bg-amber-50/50 p-3 sm:grid-cols-3">
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-xs font-semibold text-amber-900">
+                      Tên Công ty *
+                    </label>
+                    <input
+                      required
+                      value={formData.companyName}
+                      onChange={(e) => setFormData({ ...formData, companyName: e.target.value })}
+                      placeholder="VD: Công ty TNHH ABC"
+                      className="w-full rounded-lg border border-amber-200 bg-white px-3 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-amber-900">
+                      Mã số thuế / Số HĐ
+                    </label>
+                    <input
+                      value={formData.contractNumber}
+                      onChange={(e) => setFormData({ ...formData, contractNumber: e.target.value })}
+                      placeholder="HĐKT-2026/..."
+                      className="w-full rounded-lg border border-amber-200 bg-white px-3 py-1.5"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block font-semibold text-rose-700">1. Ngày giao hàng *</label>
+                  <input
+                    type="date"
+                    required
+                    value={formData.deliveryDate}
+                    onChange={(e) => setFormData({ ...formData, deliveryDate: e.target.value })}
+                    className="w-full rounded-lg border border-rose-200 px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-rose-700">2. TT Thanh toán *</label>
+                  <select
+                    value={formData.paymentStatus}
+                    onChange={(e) =>
+                      setFormData({ ...formData, paymentStatus: e.target.value as PaymentStatus })
+                    }
+                    className="w-full rounded-lg border border-rose-200 px-3 py-2"
+                  >
+                    {Object.entries(PAYMENT_STATUS_META).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-rose-700">3. TT Đơn hàng *</label>
+                  <select
+                    value={formData.orderStatus}
+                    onChange={(e) =>
+                      setFormData({ ...formData, orderStatus: e.target.value as OrderStatus })
+                    }
+                    className="w-full rounded-lg border border-rose-200 px-3 py-2"
+                  >
+                    {Object.entries(ORDER_STATUS_META).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Tên người nhận *</label>
+                  <input
+                    required
+                    value={formData.customerName}
+                    onChange={(e) => setFormData({ ...formData, customerName: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Số điện thoại *</label>
+                  <input
+                    required
+                    value={formData.phone}
+                    onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Sale phụ trách</label>
+                  <input
+                    value={formData.salesRep}
+                    onChange={(e) => setFormData({ ...formData, salesRep: e.target.value })}
+                    placeholder="VD: Trang Sale"
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Tổng tiền (VNĐ) *</label>
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    value={formData.totalAmount}
+                    onChange={(e) => setFormData({ ...formData, totalAmount: e.target.value })}
+                    placeholder="1500000"
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Đã cọc / Đã thu (VNĐ)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={formData.depositAmount}
+                    onChange={(e) => setFormData({ ...formData, depositAmount: e.target.value })}
+                    placeholder="0"
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Sản phẩm &amp; Số lượng *</label>
+                <textarea
+                  required
+                  rows={2}
+                  value={formData.itemsSummary}
+                  onChange={(e) => setFormData({ ...formData, itemsSummary: e.target.value })}
+                  placeholder="VD: 2x Hộp Quà Tết Saffron Thượng Hạng"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Địa chỉ nhận hàng</label>
+                <input
+                  value={formData.address}
+                  onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+                  placeholder="Số nhà, đường, quận/huyện, tỉnh/thành..."
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Ghi chú đơn hàng</label>
+                <textarea
+                  rows={2}
+                  value={formData.notes}
+                  onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                  placeholder="VD: Khách gọi trước khi giao, xuất hóa đơn công ty, ghi chú nội bộ..."
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className="rounded-lg bg-rose-600 px-5 py-2 font-semibold text-white hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
+                >
+                  {creating ? "Đang lưu..." : "Lưu đơn hàng"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================================
+ *  Ô GHI CHÚ ĐƠN HÀNG — hiển thị gọn, bấm để sửa trực tiếp (lưu qua PATCH /api/orders/[id])
+ * ========================================================================== */
+function NoteCell({
+  value,
+  saving,
+  onSave,
+}: {
+  value: string | null;
+  saving: boolean;
+  onSave: (next: string) => Promise<boolean>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value || "");
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Đồng bộ lại nháp khi dữ liệu đơn thay đổi từ bên ngoài (realtime poll / đồng bộ Haravan)
+  useEffect(() => {
+    if (!editing) setDraft(value || "");
+  }, [value, editing]);
+
+  // Focus và đưa con trỏ về cuối khi bắt đầu sửa
+  useEffect(() => {
+    if (!editing) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    const len = el.value.length;
+    el.setSelectionRange(len, len);
+  }, [editing]);
+
+  function startEdit() {
+    setDraft(value || "");
+    setEditing(true);
+  }
+
+  function cancelEdit() {
+    setDraft(value || "");
+    setEditing(false);
+  }
+
+  async function handleSave() {
+    if (saving) return;
+    const next = draft.trim();
+    if (next === (value || "").trim()) {
+      cancelEdit();
+      return;
+    }
+    const ok = await onSave(next);
+    if (ok) setEditing(false);
+  }
+
+  if (editing) {
+    return (
+      <div className="w-[188px]">
+        <textarea
+          ref={textareaRef}
+          value={draft}
+          rows={3}
+          readOnly={saving}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (saving) return;
+            if (e.key === "Escape") {
+              e.preventDefault();
+              cancelEdit();
+            } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault();
+              void handleSave();
+            }
+          }}
+          placeholder="Nhập ghi chú cho đơn hàng..."
+          aria-label="Ghi chú đơn hàng"
+          className="w-full resize-y rounded-lg border border-rose-300 bg-white px-2 py-1.5 text-xs leading-relaxed text-slate-700 shadow-sm outline-none ring-2 ring-rose-100/80 focus:border-rose-500 read-only:bg-slate-50"
+        />
+        <div className="mt-1 flex h-6 items-center justify-between gap-1">
+          {saving ? (
+            <span
+              role="status"
+              className="flex items-center gap-1.5 text-[10px] font-medium leading-none text-rose-600"
+            >
+              <Loader2 className="h-3 w-3 animate-spin" />
+              Đang lưu &amp; đồng bộ Google Sheet…
+            </span>
+          ) : (
+            <>
+              <span className="text-[10px] leading-none text-slate-400">Ctrl+Enter · Esc</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={cancelEdit}
+                  title="Hủy (Esc)"
+                  aria-label="Hủy sửa ghi chú"
+                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSave()}
+                  title="Lưu ghi chú (Ctrl+Enter)"
+                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-rose-600 px-2 text-[11px] font-semibold text-white transition hover:bg-rose-700"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  Lưu
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const hasNote = !!(value && value.trim());
+
+  return (
+    <button
+      type="button"
+      onClick={startEdit}
+      title={hasNote ? `${value}\n\nBấm để sửa ghi chú` : "Bấm để thêm ghi chú cho đơn hàng"}
+      className={`group block w-[164px] cursor-pointer rounded-lg border px-2 py-1.5 text-left text-xs leading-relaxed transition ${
+        hasNote
+          ? "border-transparent text-slate-600 hover:border-slate-200 hover:bg-white"
+          : "border-dashed border-slate-200 text-slate-400 hover:border-rose-200 hover:bg-rose-50/40 hover:text-rose-600"
+      }`}
+    >
+      {hasNote ? (
+        <span className="flex items-start gap-1.5">
+          <span className="line-clamp-3 min-w-0 flex-1 whitespace-pre-line break-words">{value}</span>
+          <Pencil className="mt-0.5 h-3 w-3 shrink-0 text-slate-300 transition group-hover:text-rose-500" />
+        </span>
+      ) : (
+        <span className="flex items-center gap-1.5">
+          <StickyNote className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">Thêm ghi chú...</span>
+        </span>
+      )}
+    </button>
+  );
+}

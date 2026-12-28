@@ -1,0 +1,117 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Order {
+  id              String     @id @default(cuid())
+  orderCode       String     @unique
+  customerType    String     @default("RETAIL") // RETAIL | CORPORATE
+  source          String     @default("FACEBOOK") // WEBSITE | HARAVAN_SALE | FACEBOOK | ZALO_B2B | OTHER
+  externalId      String?    @unique
+  salesRep        String?
+
+  // 3 trụ cột quan trọng nhất của đơn hàng
+  deliveryDate    DateTime?
+  deliveryNote    String?
+  paymentStatus   String     @default("UNPAID") // UNPAID | DEPOSITED | PAID_FULL | COD | DEBT
+  orderStatus     String     @default("NEW") // NEW | CONFIRMED | PACKING | SHIPPING | DELIVERED | CANCELLED
+
+  // Tài chính (VNĐ)
+  totalAmount     Int        @default(0)
+  depositAmount   Int        @default(0)
+  remainingAmount Int        @default(0)
+
+  // Thông tin khách hàng & hàng hóa
+  customerName    String
+  phone           String
+  address         String?
+  itemsSummary    String
+  notes           String?
+
+  // Thông tin riêng cho đơn Doanh nghiệp (B2B)
+  companyName     String?
+  taxCode         String?
+  contractNumber  String?
+  contractUrl     String?
+  vatIssued       Boolean    @default(false)
+  paymentDueDate  DateTime?
+
+  // Đồng bộ Google Sheets
+  sheetName       String     @default("Khach_Le") // Khach_Le | Doanh_Nghiep
+  sheetRowIndex   Int?
+  syncStatus      String     @default("PENDING") // SYNCED | PENDING | FAILED
+  lastSyncedAt    DateTime?
+
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  logs            OrderLog[]
+
+  @@index([customerType])
+  @@index([deliveryDate])
+  @@index([paymentStatus])
+  @@index([orderStatus])
+  @@index([source])
+}
+
+model OrderLog {
+  id        String   @id @default(cuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  action    String
+  detail    String
+  actor     String   @default("Hệ thống")
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+}
+
+model SyncLog {
+  id        String   @id @default(cuid())
+  direction String   // TO_SHEET | FROM_HARAVAN | FROM_EMAIL | FROM_SHEET | FROM_WEBSITE
+  status    String   // SUCCESS | FAILED
+  orderCode String?
+  message   String
+  createdAt DateTime @default(now())
+}
+
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+// ===== Hệ thống tài khoản & đăng nhập =====
+model User {
+  id                 String    @id @default(cuid())
+  username           String    @unique
+  displayName        String?
+  role               String    @default("ADMIN") // ADMIN | STAFF
+  passwordHash       String
+  mustChangePassword Boolean   @default(true)
+  passwordUpdatedAt  DateTime?
+  lastLoginAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  sessions           Session[]
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  revokedAt DateTime?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}

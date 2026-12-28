@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js
+.next/
+out/
+build/
+next-env.d.ts
+*.tsbuildinfo
+
+# Environment (chứa mật khẩu / khóa bí mật — KHÔNG commit)
+.env
+.env.*
+!.env.example
+
+# Database SQLite thật (đơn hàng, tài khoản, token, khóa Google...) — KHÔNG commit
+prisma/*.db
+prisma/*.db-journal
+prisma/*.db-wal
+prisma/*.db-shm
+prisma/backup*/
+*.sqlite
+*.sqlite3
+*.db.backup*
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Tạm / kiểm thử cục bộ
+_tmp_*
+.DS_Store
+Thumbs.db
