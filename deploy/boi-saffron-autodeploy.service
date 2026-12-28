@@ -10,6 +10,8 @@ Wants=network-online.target
 Type=oneshot
 User=root
 WorkingDirectory=/opt/boi-saffron
-ExecStart=/opt/boi-saffron/deploy/auto-deploy-vps.sh
+# Chạy trên bản sao tạm ngoài repo: khi deploy, `git reset --hard` thay file trong repo
+# (kể cả script này) nên tiến trình đang chạy không được đọc từ file có thể bị ghi đè.
+ExecStart=/bin/bash -c 'install -m 700 /opt/boi-saffron/deploy/auto-deploy-vps.sh /run/boi-saffron-autodeploy-run.sh && exec /run/boi-saffron-autodeploy-run.sh'
 TimeoutStartSec=900
 Nice=5

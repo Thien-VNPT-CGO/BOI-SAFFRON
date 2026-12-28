@@ -71,8 +71,15 @@ fi
 
 printf 'LAST_SHA=%s\nLAST_STATUS=%s\n' "$REMOTE_SHA" "running" > "$STATE_FILE"
 
+# Chạy trên bản sao tạm: trong lúc deploy, `git reset --hard` sẽ thay file trong repo
+# (kể cả chính script này), nên bản đang chạy phải nằm ngoài repo để không bị ảnh hưởng.
+TMP_DEPLOY="$(mktemp /run/boi-saffron-deploy.XXXXXX.sh)"
+trap 'rm -f "$TMP_DEPLOY"' EXIT
+cp "$DEPLOY_SCRIPT" "$TMP_DEPLOY"
+chmod 700 "$TMP_DEPLOY"
+
 set +e
-"$DEPLOY_SCRIPT" >> "$DEPLOY_LOG" 2>&1
+"$TMP_DEPLOY" >> "$DEPLOY_LOG" 2>&1
 rc=$?
 set -e
 
