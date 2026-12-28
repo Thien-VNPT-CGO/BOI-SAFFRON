@@ -38,7 +38,7 @@ ssh ubm-vps "chmod 600 /opt/boi-saffron/.env /opt/boi-saffron/prisma/dev.db"
 cd /opt/boi-saffron
 npm ci --no-audit --no-fund
 npx prisma generate
-NODE_OPTIONS="--max-old-space-size=2048" npm run build
+NODE_OPTIONS="--max-old-space-size=4096" npm run build
 
 # 4) systemd service
 cp deploy/boi-saffron.service /etc/systemd/system/boi-saffron.service
@@ -99,6 +99,7 @@ Nên đặt cron sao lưu hằng ngày, ví dụ `0 2 * * * sqlite3 /opt/boi-saf
 - **Mật khẩu bảo vệ cấu hình**: sửa `CONFIG_GATE_PASSWORD` trong `/opt/boi-saffron/.env` → `systemctl restart boi-saffron`. Nên đổi khỏi mặc định khi chạy thật.
 - **Tài khoản đăng nhập app**: giữ nguyên tài khoản `admin` đã có trong `dev.db` (nếu quên: `cd /opt/boi-saffron && npm run auth:reset-admin`).
 - **Google Sheets / Haravan / Website**: cấu hình nằm trong `dev.db` đã copy, không cần nhập lại; vẫn có thể vào các nút tương ứng trên header để kiểm tra.
+- **Liên kết Website boisaffron.vn**: app đọc đơn qua trang quản trị `https://boisaffron.vn/@admin/?mod=order...`, nên tài khoản quản trị website phải có quyền vào module **Quản lý đơn hàng**. Nếu mở `?mod=order` bị chuyển về trang tổng quan, app sẽ báo *"Tài khoản quản trị website không có quyền truy cập mục Quản lý đơn hàng"* và không đồng bộ được đơn website — hãy cấp quyền cho tài khoản (hoặc dùng tài khoản khác có quyền xem đơn hàng) rồi bấm **Kiểm tra kết nối** trong **Liên kết Website**.
 - **Haravan webhook**: trỏ URL mới `https://boi-saffron.duckdns.org/api/webhooks/haravan` (nếu đang dùng URL khác/tunnel cũ).
 - **Chỉ chạy 1 bản live**: không bật đồng thời poller website trên máy local trỏ cùng dữ liệu để tránh 2 nơi cùng đẩy Google Sheets.
 - **DuckDNS**: IP VPS là `103.167.89.125`. Nếu IP đổi, cập nhật DuckDNS và trỏ lại bản ghi A.
@@ -112,5 +113,5 @@ Nên đặt cron sao lưu hằng ngày, ví dụ `0 2 * * * sqlite3 /opt/boi-saf
 | 502 Bad Gateway | `systemctl status boi-saffron`, `journalctl -u boi-saffron -n 100`; kiểm tra `ss -tlnp | grep 3100`. |
 | Trang lỗi 500 | Xem log `journalctl`; kiểm tra quyền/định dạng `prisma/dev.db`, `.env`; thử `cd /opt/boi-saffron && npx prisma generate`. |
 | Đồng bộ website không chạy | Kiểm tra log service, mở **Liên kết Website** trên web để xem trạng thái/lịch sử đồng bộ; đảm bảo service chạy bằng `next start` (instrumentation timer hoạt động ở Node runtime). |
-| Hết RAM khi build | Dùng swap sẵn có (6 GB) hoặc tạm dừng bớt dịch vụ khác; script đã đặt `--max-old-space-size=2048`. |
+| Hết RAM khi build (`JavaScript heap out of memory`) | VPS có 3,8 GB RAM + 6 GB swap; script đặt `NODE_OPTIONS="--max-old-space-size=4096"` để bước lint/type-check đủ bộ nhớ. Không hạ về 2048 vì sẽ OOM ở bước "Linting and checking validity of types". |
 | Chứng chỉ hết hạn | `certbot renew --dry-run` rồi `certbot renew`. |

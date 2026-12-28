@@ -33,7 +33,9 @@ npx prisma generate
 
 echo "[5/6] Build Next.js..."
 systemctl stop "$SERVICE_NAME" 2>/dev/null || true
-NODE_OPTIONS="--max-old-space-size=2048" npm run build
+# Bước lint + kiểm tra kiểu của Next.js cần hơn 2 GB heap trên VPS 3.8 GB RAM;
+# dùng 4096 MB (máy có sẵn 6 GB swap) để tránh lỗi "JavaScript heap out of memory".
+NODE_OPTIONS="--max-old-space-size=4096" npm run build
 
 echo "[6/6] Khởi động lại dịch vụ..."
 systemctl start "$SERVICE_NAME"
