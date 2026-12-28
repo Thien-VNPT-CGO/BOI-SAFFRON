@@ -12,6 +12,8 @@
 
 ## 2. Cách cấu hình trên giao diện (chỉ làm 1 lần)
 
+> **Điều kiện tiên quyết trên website:** tài khoản quản trị `/@admin` phải được cấp quyền **Đơn hàng → Danh sách đơn hàng**. Vào `/@admin` → **Admin → Groups** → nhóm chứa tài khoản (nhóm `Admin`, ID #5) → **Phân quyền** → tích **Danh sách đơn hàng** (nếu cần xem trạng thái/thanh toán ở trang chi tiết, tích thêm **Trạng thái đơn hàng**, **Phương thức thanh toán**, **Phương thức vận chuyển**) → Lưu. Nếu chưa tích, mọi truy cập `?mod=order...` sẽ bị chuyển về trang tổng quan và app báo lỗi *"Tài khoản quản trị website không có quyền truy cập mục Quản lý đơn hàng"*.
+
 1. Đăng nhập app bằng tài khoản quản trị.
 2. Bấm **Liên kết Website** ở header → nhập **mật khẩu bảo vệ cấu hình** (mặc định `Master@2027`, xem mục 6 của `HUONG_DAN_DANG_NHAP.md`) → **Mở khóa**.
 3. Trong hộp thoại **Liên kết Website boisaffron.vn**:
@@ -114,6 +116,7 @@ Lịch sử đồng bộ website ghi vào `SyncLog` với `direction = "FROM_WEB
 | `Tài khoản quản trị website đang yêu cầu xác thực OTP...` | Tài khoản đang bật OTP nên không thể đăng nhập tự động. Tắt OTP cho tài khoản này hoặc tạo/dùng tài khoản quản trị không yêu cầu OTP. |
 | `Website đang bảo trì, vui lòng thử lại sau.` | Website tạm bảo trì/nâng cấp — hệ thống sẽ tự thử lại ở chu kỳ sau. |
 | `Website không phản hồi sau 15 giây...` / `Không kết nối được tới website (ENOTFOUND, ECONNREFUSED...)` | Kiểm tra mạng/máy chủ, DNS, tường lửa; thử lại. |
+| `Tài khoản quản trị website không có quyền truy cập mục Quản lý đơn hàng...` | Tài khoản `/@admin` đang thiếu quyền **Đơn hàng → Danh sách đơn hàng** (website chuyển `?mod=order...` về trang tổng quan). Vào `/@admin` → **Admin → Groups** → nhóm của tài khoản (nhóm `Admin`, ID #5) → **Phân quyền** → tích **Danh sách đơn hàng** → Lưu, rồi bấm **Kiểm tra kết nối** lại. Hoặc dùng tài khoản quản trị khác đã có quyền xem danh sách đơn hàng. |
 | `Không nhận diện được trang danh sách đơn hàng...` / `Không đọc được trang chi tiết đơn hàng #...` | Website đổi giao diện hoặc đường dẫn quản trị khác; kiểm tra lại **Link quản trị website**. Nếu website vừa thay đổi cấu trúc HTML, cần cập nhật bộ đọc dữ liệu trong `src/lib/website-orders.ts`. |
 | `Phiên đăng nhập website không hợp lệ...` | Phiên bị từ chối ngay sau khi đăng nhập — lưu lại mật khẩu và thử **Kiểm tra kết nối**. |
 | Nút **Đồng bộ ngay** bị khóa | Đang có thay đổi chưa lưu → bấm **Lưu cấu hình** trước; hoặc chưa cấu hình tài khoản website. |
