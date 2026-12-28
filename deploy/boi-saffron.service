@@ -1,0 +1,29 @@
+# /etc/systemd/system/boi-saffron.service
+# Dịch vụ chạy Boi Saffron Order Hub (Next.js production) trên VPS.
+# Cài đặt:
+#   cp /opt/boi-saffron/deploy/boi-saffron.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now boi-saffron
+[Unit]
+Description=Boi Saffron Order Hub (Next.js - quan ly don hang Tet)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/boi-saffron
+Environment=NODE_ENV=production
+Environment=PORT=3100
+Environment=HOSTNAME=127.0.0.1
+# Không đặt mật khẩu/khóa bí mật trong file unit.
+# App đọc /opt/boi-saffron/.env và cấu hình thật trong /opt/boi-saffron/prisma/dev.db.
+ExecStart=/usr/bin/node /opt/boi-saffron/node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3100
+Restart=always
+RestartSec=5
+LimitNOFILE=65535
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=boi-saffron
+
+[Install]
+WantedBy=multi-user.target
