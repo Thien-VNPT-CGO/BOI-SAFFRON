@@ -37,13 +37,40 @@ export function middleware(req: NextRequest) {
   }
 
   if (!hasSessionCookie) {
-    const loginUrl = req.nextUrl.clone();
-    loginUrl.pathname = "/login";
-    loginUrl.search = "";
-    return NextResponse.redirect(loginUrl);
+    return NextResponse.redirect(buildLoginRedirectUrl(req));
   }
 
   return NextResponse.next();
+}
+
+/**
+ * Tạo URL /login theo đúng tên miền người dùng đang truy cập.
+ * Khi chạy sau reverse proxy (nginx trên VPS), `req.nextUrl` của Next.js có thể
+ * mang host nội bộ `localhost:3100`; đọc Host / X-Forwarded-* để tránh chuyển
+ * người dùng về `https://localhost:3100/login`.
+ */
+function buildLoginRedirectUrl(req: NextRequest): URL {
+  const firstValue = (value: string | null) => value?.split(",")[0]?.trim() || "";
+  const forwardedHost = firstValue(req.headers.get("x-forwarded-host"));
+  const host = forwardedHost || firstValue(req.headers.get("host"));
+  const forwardedProto = firstValue(req.headers.get("x-forwarded-proto")).toLowerCase();
+  const proto =
+    forwardedProto === "https" || forwardedProto === "http"
+      ? forwardedProto
+      : req.nextUrl.protocol.replace(/:$/, "") || "http";
+
+  if (host) {
+    try {
+      return new URL("/login", `${proto}://${host}`);
+    } catch {
+      // Host không hợp lệ — dùng URL nội bộ của request bên dưới.
+    }
+  }
+
+  const loginUrl = req.nextUrl.clone();
+  loginUrl.pathname = "/login";
+  loginUrl.search = "";
+  return loginUrl;
 }
 
 export const config = {
