@@ -12,6 +12,7 @@ User=root
 WorkingDirectory=/opt/boi-saffron
 # Chạy trên bản sao tạm ngoài repo: khi deploy, `git reset --hard` thay file trong repo
 # (kể cả script này) nên tiến trình đang chạy không được đọc từ file có thể bị ghi đè.
-ExecStart=/bin/bash -c 'install -m 700 /opt/boi-saffron/deploy/auto-deploy-vps.sh /run/boi-saffron-autodeploy-run.sh && exec /run/boi-saffron-autodeploy-run.sh'
+# Lưu ý: /run trên VPS bị mount noexec nên đặt bản sao ở /var/lib và gọi qua /bin/bash.
+ExecStart=/bin/bash -c 'install -d -m 700 /var/lib/boi-saffron-autodeploy && install -m 700 /opt/boi-saffron/deploy/auto-deploy-vps.sh /var/lib/boi-saffron-autodeploy/run.sh && exec /bin/bash /var/lib/boi-saffron-autodeploy/run.sh'
 TimeoutStartSec=900
 Nice=5

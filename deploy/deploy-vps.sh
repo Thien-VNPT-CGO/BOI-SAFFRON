@@ -18,7 +18,8 @@ if [ "${BOI_DEPLOY_LOCKED:-0}" != "1" ]; then
   export BOI_DEPLOY_LOCKED=1
   SELF="$(readlink -f "$0")"
   set +e
-  flock -n -E 99 "$DEPLOY_LOCK_FILE" "$SELF" "$@"
+  # Gọi qua /bin/bash để chạy được cả khi script nằm trên vùng nhớ noexec.
+  flock -n -E 99 "$DEPLOY_LOCK_FILE" /bin/bash "$SELF" "$@"
   rc=$?
   set -e
   if [ "$rc" -eq 99 ]; then
