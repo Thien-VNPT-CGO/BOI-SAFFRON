@@ -123,6 +123,8 @@ journalctl -u boi-saffron -f            # log realtime (đăng nhập, webhook, 
 journalctl -u boi-saffron -n 200 --no-pager
 curl -sI http://127.0.0.1:3100/login | head -1
 curl -sI https://boi-saffron.duckdns.org/login | head -1
+systemctl list-timers --all | grep boi-saffron           # lịch tự động deploy
+tail -n 30 /var/log/boi-saffron-autodeploy.log           # log lần tự động deploy gần nhất
 ```
 
 ## 6. Sao lưu & khôi phục CSDL SQLite
