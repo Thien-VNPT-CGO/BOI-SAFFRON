@@ -1,5 +1,5 @@
 import { google, sheets_v4 } from "googleapis";
-import { Order } from "@prisma/client";
+import { Order, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   CORPORATE_HEADERS,
@@ -438,83 +438,165 @@ async function readOrderCodeColumn(
   };
 }
 
-async function findOrderRow(
-  sheets: sheets_v4.Sheets,
-  spreadsheetId: string,
-  tabName: string,
-  orderCode: string
-): Promise<number> {
-  const { codes } = await readOrderCodeColumn(sheets, spreadsheetId, tabName);
-  const idx = codes.indexOf(orderCode.trim());
-  return idx >= 0 ? DATA_START_ROW + idx : -1;
+/* ============================================================================
+ *  SẮP XẾP DỮ LIỆU TRÊN SHEET: ĐƠN MỚI NHẤT LÊN ĐẦU, ĐƠN CŨ DẦN VỀ SAU
+ *  (cùng thứ tự với danh sách đơn hàng trong app)
+ * ========================================================================== */
+
+type SheetTabKind = "RETAIL" | "CORPORATE";
+
+const SHEET_ORDER_BY: Prisma.OrderOrderByWithRelationInput[] = [
+  { createdAt: "desc" },
+  { deliveryDate: "desc" },
+  { orderCode: "desc" },
+];
+
+function tabKindOf(order: Pick<Order, "customerType">): SheetTabKind {
+  return order.customerType === "CORPORATE" ? "CORPORATE" : "RETAIL";
 }
 
-async function clearOrderRowOnTab(
-  sheets: sheets_v4.Sheets,
-  cfg: GoogleSheetsConfig,
-  tabName: string,
-  orderCode: string
-): Promise<boolean> {
-  try {
-    if (tabName !== cfg.retailSheetName && tabName !== cfg.corporateSheetName) return false;
-    const row = await findOrderRow(sheets, cfg.sheetId, tabName, orderCode);
-    if (row < 0) return false;
-    const spec = buildTabSpec(
-      tabName === cfg.corporateSheetName ? "CORPORATE" : "RETAIL",
-      tabName
-    );
-    const lastCol = colLetter(spec.headers.length - 1);
-    await sheets.spreadsheets.values.clear({
-      spreadsheetId: cfg.sheetId,
-      range: `${quoteTab(tabName)}!A${row}:${lastCol}${row}`,
-    });
-    return true;
-  } catch {
-    return false;
-  }
+function tabKindWhere(kind: SheetTabKind): Prisma.OrderWhereInput {
+  return kind === "CORPORATE"
+    ? { customerType: "CORPORATE" }
+    : { customerType: { not: "CORPORATE" } };
 }
 
-async function upsertRowOnTab(
+function tabConfigForKind(cfg: GoogleSheetsConfig, kind: SheetTabKind) {
+  const tabName = kind === "CORPORATE" ? cfg.corporateSheetName : cfg.retailSheetName;
+  return { tabName, spec: buildTabSpec(kind, tabName) };
+}
+
+/**
+ * Hàng đợi tuần tự cho mọi thao tác ghi dữ liệu đơn lên Google Sheet trong tiến trình server,
+ * tránh 2 luồng (VD: đồng bộ website chạy nền + người dùng bấm "Đồng bộ") ghi đè lẫn nhau.
+ */
+let sheetMutationChain: Promise<unknown> = Promise.resolve();
+function runSheetMutationExclusive<T>(task: () => Promise<T>): Promise<T> {
+  const next = sheetMutationChain.then(task, task);
+  sheetMutationChain = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+interface TabRewriteResult {
+  rowIndexById: Map<string, number>;
+  previousCodes: string[];
+}
+
+/**
+ * Ghi lại toàn bộ vùng dữ liệu (từ dòng 6) của 1 tab theo đúng danh sách `orders`
+ * (đã sắp xếp mới nhất → cũ nhất) và xóa các dòng cũ còn sót phía dưới.
+ * Không chèn/xóa dòng vật lý nên giữ nguyên định dạng, banding, conditional formatting…
+ */
+async function rewriteTabRows(
   sheets: sheets_v4.Sheets,
   cfg: GoogleSheetsConfig,
   spec: SheetTabSpec,
-  rowValues: (string | number)[],
-  orderCode: string
-): Promise<number> {
+  orders: Order[],
+  logoBaseUrl: string
+): Promise<TabRewriteResult> {
   const tab = quoteTab(spec.tabName);
   const lastCol = colLetter(spec.headers.length - 1);
-  const { codes, nextRow } = await readOrderCodeColumn(sheets, cfg.sheetId, spec.tabName);
-  const idx = codes.indexOf(orderCode.trim());
+  const { codes: previousCodes, nextRow } = await readOrderCodeColumn(
+    sheets,
+    cfg.sheetId,
+    spec.tabName
+  );
+  const previousLastRow = nextRow - 1;
+  const lastNewRow = orders.length > 0 ? DATA_START_ROW + orders.length - 1 : DATA_START_ROW - 1;
 
-  if (idx >= 0) {
-    const existingRow = DATA_START_ROW + idx;
-    await sheets.spreadsheets.values.update({
-      spreadsheetId: cfg.sheetId,
-      range: `${tab}!A${existingRow}:${lastCol}${existingRow}`,
-      valueInputOption: "USER_ENTERED",
-      requestBody: { values: [rowValues] },
-    });
-    return existingRow;
-  }
-
-  // Ghi vào dòng trống kế tiếp bằng values.update (KHÔNG dùng append + INSERT_ROWS):
-  // chèn dòng mới sẽ làm mất định dạng đã thiết lập (ngày dd/mm/yyyy, tiền #,##0, wrap…).
-  if (nextRow > GRID_ROWS) {
+  if (lastNewRow > GRID_ROWS) {
     throw new Error(
       `Tab "${spec.tabName}" đã đầy (tối đa ${GRID_ROWS - DATA_START_ROW + 1} đơn). ` +
         `Hãy tăng GRID_ROWS trong src/lib/sheets-layout.ts.`
     );
   }
-  await sheets.spreadsheets.values.update({
-    spreadsheetId: cfg.sheetId,
-    range: `${tab}!A${nextRow}:${lastCol}${nextRow}`,
-    valueInputOption: "USER_ENTERED",
-    requestBody: { values: [rowValues] },
-  });
-  return nextRow;
+
+  const rowIndexById = new Map<string, number>();
+  for (let i = 0; i < orders.length; i += 100) {
+    const chunk = orders.slice(i, i + 100);
+    const startRow = DATA_START_ROW + i;
+    const endRow = startRow + chunk.length - 1;
+    await sheets.spreadsheets.values.update({
+      spreadsheetId: cfg.sheetId,
+      range: `${tab}!A${startRow}:${lastCol}${endRow}`,
+      valueInputOption: "USER_ENTERED",
+      requestBody: { values: chunk.map((order) => mapOrderToRow(order, { logoBaseUrl })) },
+    });
+    chunk.forEach((order, idx) => rowIndexById.set(order.id, startRow + idx));
+  }
+
+  // Xóa các dòng dữ liệu cũ còn sót phía dưới khi số đơn giảm bớt
+  if (previousLastRow > lastNewRow) {
+    const clearStart = Math.max(DATA_START_ROW, lastNewRow + 1);
+    await sheets.spreadsheets.values.clear({
+      spreadsheetId: cfg.sheetId,
+      range: `${tab}!A${clearStart}:${lastCol}${previousLastRow}`,
+    });
+  }
+
+  return { rowIndexById, previousCodes };
 }
 
-export async function syncOrderToGoogleSheet(
+/** Cập nhật lại sheetName / sheetRowIndex (và trạng thái SYNCED nếu cần) sau khi ghi lại tab */
+async function persistSheetOrdering(
+  tabName: string,
+  orders: Order[],
+  rowIndexById: Map<string, number>,
+  opts?: { forceSyncedOrderId?: string; markAllSynced?: boolean; now?: Date }
+): Promise<void> {
+  if (orders.length === 0) return;
+  const now = opts?.now ?? new Date();
+  const current = await prisma.order.findMany({
+    where: { id: { in: orders.map((o) => o.id) } },
+    select: { id: true, sheetName: true, sheetRowIndex: true },
+  });
+  const currentById = new Map(current.map((o) => [o.id, o]));
+
+  const ops: Prisma.PrismaPromise<unknown>[] = [];
+  for (const order of orders) {
+    const rowIndex = rowIndexById.get(order.id) ?? null;
+    const cur = currentById.get(order.id);
+    const positionChanged = !cur || cur.sheetName !== tabName || cur.sheetRowIndex !== rowIndex;
+    const markSynced = Boolean(opts?.markAllSynced || order.id === opts?.forceSyncedOrderId);
+
+    if (markSynced) {
+      ops.push(
+        prisma.order.update({
+          where: { id: order.id },
+          data: {
+            sheetName: tabName,
+            sheetRowIndex: rowIndex,
+            syncStatus: "SYNCED",
+            lastSyncedAt: now,
+          },
+        })
+      );
+    } else if (positionChanged) {
+      ops.push(
+        prisma.order.update({
+          where: { id: order.id },
+          data: { sheetName: tabName, sheetRowIndex: rowIndex },
+        })
+      );
+    }
+  }
+
+  for (let i = 0; i < ops.length; i += 100) {
+    await prisma.$transaction(ops.slice(i, i + 100));
+  }
+}
+
+export function syncOrderToGoogleSheet(
+  orderId: string,
+  opts?: { previousTab?: string; previousCustomerType?: string; baseUrl?: string }
+): Promise<{ synced: boolean; skipped?: boolean; error?: string; rowIndex?: number }> {
+  return runSheetMutationExclusive(() => syncOrderToGoogleSheetUnlocked(orderId, opts));
+}
+
+async function syncOrderToGoogleSheetUnlocked(
   orderId: string,
   opts?: { previousTab?: string; previousCustomerType?: string; baseUrl?: string }
 ): Promise<{ synced: boolean; skipped?: boolean; error?: string; rowIndex?: number }> {
@@ -526,11 +608,9 @@ export async function syncOrderToGoogleSheet(
     return { synced: false, skipped: true, error: "Chưa cấu hình Google Sheets" };
   }
 
-  const isCorporate = order.customerType === "CORPORATE";
-  const targetTab = isCorporate ? cfg.corporateSheetName : cfg.retailSheetName;
-  const spec = buildTabSpec(isCorporate ? "CORPORATE" : "RETAIL", targetTab);
+  const targetKind = tabKindOf(order);
+  const { tabName: targetTab, spec } = tabConfigForKind(cfg, targetKind);
   const logoBaseUrl = (opts?.baseUrl || "").trim().replace(/\/+$/, "") || getAppBaseUrl();
-  const rowValues = mapOrderToRow(order, { logoBaseUrl });
 
   // Tab cũ cần dọn nếu đơn vừa đổi phân loại Cá nhân ↔ Doanh nghiệp
   const previousTab =
@@ -546,21 +626,32 @@ export async function syncOrderToGoogleSheet(
   try {
     const sheets = createSheetsClient(cfg);
     await ensureLayoutCached(sheets, cfg);
-    const finalRowNumber = await upsertRowOnTab(sheets, cfg, spec, rowValues, order.orderCode);
+    const now = new Date();
 
+    // Đơn vừa đổi phân loại → ghi lại tab cũ theo dữ liệu hiện có trong DB (đơn đã không còn thuộc tab đó)
     if (previousTab && previousTab !== targetTab) {
-      await clearOrderRowOnTab(sheets, cfg, previousTab, order.orderCode);
+      const prevKind: SheetTabKind =
+        previousTab === cfg.corporateSheetName ? "CORPORATE" : "RETAIL";
+      const prevCfg = tabConfigForKind(cfg, prevKind);
+      const prevOrders = await prisma.order.findMany({
+        where: tabKindWhere(prevKind),
+        orderBy: SHEET_ORDER_BY,
+      });
+      const prevRewrite = await rewriteTabRows(sheets, cfg, prevCfg.spec, prevOrders, logoBaseUrl);
+      await persistSheetOrdering(prevCfg.tabName, prevOrders, prevRewrite.rowIndexById, { now });
     }
 
-    await prisma.order.update({
-      where: { id: order.id },
-      data: {
-        sheetName: targetTab,
-        sheetRowIndex: finalRowNumber > 0 ? finalRowNumber : null,
-        syncStatus: "SYNCED",
-        lastSyncedAt: new Date(),
-      },
+    // Ghi lại toàn bộ tab đích theo thứ tự mới nhất → cũ nhất (giữ đúng vị trí đơn vừa cập nhật)
+    const tabOrders = await prisma.order.findMany({
+      where: tabKindWhere(targetKind),
+      orderBy: SHEET_ORDER_BY,
     });
+    const rewrite = await rewriteTabRows(sheets, cfg, spec, tabOrders, logoBaseUrl);
+    await persistSheetOrdering(targetTab, tabOrders, rewrite.rowIndexById, {
+      forceSyncedOrderId: order.id,
+      now,
+    });
+    const finalRowNumber = rewrite.rowIndexById.get(order.id) ?? 0;
 
     await prisma.syncLog.create({
       data: {
@@ -591,7 +682,14 @@ export async function syncOrderToGoogleSheet(
 }
 
 /** Xóa dòng đơn khỏi Google Sheets (dùng khi xóa đơn trong app) */
-export async function removeOrderFromGoogleSheet(
+export function removeOrderFromGoogleSheet(
+  orderCode: string,
+  customerType: string
+): Promise<{ removed: boolean; skipped?: boolean; error?: string }> {
+  return runSheetMutationExclusive(() => removeOrderFromGoogleSheetUnlocked(orderCode, customerType));
+}
+
+async function removeOrderFromGoogleSheetUnlocked(
   orderCode: string,
   customerType: string
 ): Promise<{ removed: boolean; skipped?: boolean; error?: string }> {
@@ -601,11 +699,23 @@ export async function removeOrderFromGoogleSheet(
   try {
     const sheets = createSheetsClient(cfg);
     await ensureLayoutCached(sheets, cfg);
-    const first = customerType === "CORPORATE" ? cfg.corporateSheetName : cfg.retailSheetName;
-    const second = customerType === "CORPORATE" ? cfg.retailSheetName : cfg.corporateSheetName;
+    const logoBaseUrl = getAppBaseUrl();
+    const now = new Date();
     let removed = false;
-    if (await clearOrderRowOnTab(sheets, cfg, first, orderCode)) removed = true;
-    if (await clearOrderRowOnTab(sheets, cfg, second, orderCode)) removed = true;
+
+    // Đơn đã bị xóa khỏi DB (hàm được gọi sau khi xóa) → ghi lại cả 2 tab theo dữ liệu còn lại
+    // để dồn dòng và giữ đúng thứ tự mới nhất → cũ nhất.
+    for (const kind of ["RETAIL", "CORPORATE"] as const) {
+      const { tabName, spec } = tabConfigForKind(cfg, kind);
+      const list = await prisma.order.findMany({
+        where: tabKindWhere(kind),
+        orderBy: SHEET_ORDER_BY,
+      });
+      const rewrite = await rewriteTabRows(sheets, cfg, spec, list, logoBaseUrl);
+      if (rewrite.previousCodes.includes(orderCode.trim())) removed = true;
+      await persistSheetOrdering(tabName, list, rewrite.rowIndexById, { now });
+    }
+
     if (removed) {
       await prisma.syncLog.create({
         data: {
@@ -634,91 +744,19 @@ export async function removeOrderFromGoogleSheet(
 }
 
 /* ============================================================================
- *  ĐỒNG BỘ HÀNG LOẠT (TỐI ƯU QUOTA: GOM BATCH, CHỈ VÀI REQUEST CHO 500 ĐƠN)
+ *  ĐỒNG BỘ HÀNG LOẠT (GHI LẠI TOÀN BỘ TAB THEO THỨ TỰ MỚI NHẤT → CŨ NHẤT)
  * ========================================================================== */
-async function bulkUpsertTab(
-  sheets: sheets_v4.Sheets,
-  cfg: GoogleSheetsConfig,
-  spec: SheetTabSpec,
-  list: Order[],
-  logoBaseUrl: string
-): Promise<{ synced: number }> {
-  const tab = quoteTab(spec.tabName);
-  const lastCol = colLetter(spec.headers.length - 1);
-
-  const { codes, nextRow } = await readOrderCodeColumn(sheets, cfg.sheetId, spec.tabName);
-  const rowByCode = new Map<string, number>();
-  codes.forEach((code, i) => {
-    if (code) rowByCode.set(code, DATA_START_ROW + i);
-  });
-
-  const updates: sheets_v4.Schema$ValueRange[] = [];
-  const toAppend: Order[] = [];
-  const rowIndexById = new Map<string, number>();
-
-  for (const order of list) {
-    const existing = rowByCode.get(order.orderCode.trim());
-    if (existing) {
-      updates.push({
-        range: `${tab}!A${existing}:${lastCol}${existing}`,
-        values: [mapOrderToRow(order, { logoBaseUrl })],
-      });
-      rowIndexById.set(order.id, existing);
-    } else {
-      toAppend.push(order);
-    }
-  }
-
-  // Cập nhật các dòng đã tồn tại (mỗi batch ~100 dòng)
-  for (let i = 0; i < updates.length; i += 100) {
-    await sheets.spreadsheets.values.batchUpdate({
-      spreadsheetId: cfg.sheetId,
-      requestBody: {
-        valueInputOption: "USER_ENTERED",
-        data: updates.slice(i, i + 100),
-      },
-    });
-  }
-
-  // Thêm các đơn mới bằng values.update vào các dòng trống kế tiếp (mỗi lần ~100 dòng).
-  // Không dùng append + INSERT_ROWS vì chèn dòng mới sẽ làm mất định dạng cột (ngày, tiền…).
-  let writeRow = nextRow;
-  for (let i = 0; i < toAppend.length; i += 100) {
-    const chunk = toAppend.slice(i, i + 100);
-    const endRow = writeRow + chunk.length - 1;
-    if (endRow > GRID_ROWS) {
-      throw new Error(
-        `Tab "${spec.tabName}" đã đầy (tối đa ${GRID_ROWS - DATA_START_ROW + 1} đơn). ` +
-          `Hãy tăng GRID_ROWS trong src/lib/sheets-layout.ts.`
-      );
-    }
-    await sheets.spreadsheets.values.update({
-      spreadsheetId: cfg.sheetId,
-      range: `${tab}!A${writeRow}:${lastCol}${endRow}`,
-      valueInputOption: "USER_ENTERED",
-      requestBody: { values: chunk.map((order) => mapOrderToRow(order, { logoBaseUrl })) },
-    });
-    chunk.forEach((order, idx) => rowIndexById.set(order.id, writeRow + idx));
-    writeRow += chunk.length;
-  }
-
-  const now = new Date();
-  for (const order of list) {
-    await prisma.order.update({
-      where: { id: order.id },
-      data: {
-        sheetName: spec.tabName,
-        sheetRowIndex: rowIndexById.get(order.id) ?? null,
-        syncStatus: "SYNCED",
-        lastSyncedAt: now,
-      },
-    });
-  }
-
-  return { synced: list.length };
+export function syncAllOrdersToGoogleSheet(onlyPending = false): Promise<{
+  ok: boolean;
+  total: number;
+  synced: number;
+  failed: number;
+  error?: string;
+}> {
+  return runSheetMutationExclusive(() => syncAllOrdersToGoogleSheetUnlocked(onlyPending));
 }
 
-export async function syncAllOrdersToGoogleSheet(onlyPending = false): Promise<{
+async function syncAllOrdersToGoogleSheetUnlocked(onlyPending = false): Promise<{
   ok: boolean;
   total: number;
   synced: number;
@@ -748,37 +786,40 @@ export async function syncAllOrdersToGoogleSheet(onlyPending = false): Promise<{
 
     orders = await prisma.order.findMany({
       where: onlyPending ? { syncStatus: { not: "SYNCED" } } : undefined,
-      orderBy: [{ createdAt: "asc" }],
+      orderBy: SHEET_ORDER_BY,
     });
     if (orders.length === 0) {
       return { ok: true, total: 0, synced: 0, failed: 0 };
     }
 
-    const groups: Array<{ spec: SheetTabSpec; list: Order[] }> = [
-      {
-        spec: buildTabSpec("RETAIL", cfg.retailSheetName),
-        list: orders.filter((o) => o.customerType !== "CORPORATE"),
-      },
-      {
-        spec: buildTabSpec("CORPORATE", cfg.corporateSheetName),
-        list: orders.filter((o) => o.customerType === "CORPORATE"),
-      },
-    ];
+    const pendingByKind: Record<SheetTabKind, number> = { RETAIL: 0, CORPORATE: 0 };
+    for (const order of orders) pendingByKind[tabKindOf(order)] += 1;
 
     const logoBaseUrl = getAppBaseUrl();
-    for (const grp of groups) {
-      if (grp.list.length === 0) continue;
+    const now = new Date();
+    for (const kind of ["RETAIL", "CORPORATE"] as const) {
+      const { tabName, spec } = tabConfigForKind(cfg, kind);
       try {
-        const res = await bulkUpsertTab(sheets, cfg, grp.spec, grp.list, logoBaseUrl);
-        synced += res.synced;
+        // Ghi lại toàn bộ tab theo thứ tự mới nhất → cũ nhất (kể cả các đơn đã đồng bộ
+        // trước đó) để đơn mới / đơn vừa đổi trạng thái nằm đúng vị trí.
+        const tabOrders = await prisma.order.findMany({
+          where: tabKindWhere(kind),
+          orderBy: SHEET_ORDER_BY,
+        });
+        const rewrite = await rewriteTabRows(sheets, cfg, spec, tabOrders, logoBaseUrl);
+        await persistSheetOrdering(tabName, tabOrders, rewrite.rowIndexById, {
+          markAllSynced: true,
+          now,
+        });
+        synced += pendingByKind[kind];
       } catch (err) {
-        failed += grp.list.length;
+        failed += pendingByKind[kind];
         const msg = err instanceof Error ? err.message : String(err);
         await prisma.syncLog.create({
           data: {
             direction: "TO_SHEET",
             status: "FAILED",
-            message: `Lỗi đồng bộ hàng loạt tab "${grp.spec.tabName}": ${msg}`,
+            message: `Lỗi đồng bộ hàng loạt tab "${tabName}": ${msg}`,
           },
         });
       }
