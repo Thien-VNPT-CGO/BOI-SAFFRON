@@ -814,6 +814,7 @@ async function syncAllOrdersToGoogleSheetUnlocked(onlyPending = false): Promise<
   let orders: Order[] = [];
   let synced = 0;
   let failed = 0;
+  let tabErrors = 0;
 
   try {
     // Luôn kiểm tra/tạo 2 tab + dựng lại định dạng trước khi đồng bộ (kể cả khi chưa có đơn nào)
@@ -847,6 +848,7 @@ async function syncAllOrdersToGoogleSheetUnlocked(onlyPending = false): Promise<
         synced += pendingByKind[kind];
       } catch (err) {
         failed += pendingByKind[kind];
+        tabErrors += 1;
         const msg = err instanceof Error ? err.message : String(err);
         await prisma.syncLog.create({
           data: {
@@ -858,17 +860,24 @@ async function syncAllOrdersToGoogleSheetUnlocked(onlyPending = false): Promise<
       }
     }
 
+    const ok = failed === 0 && tabErrors === 0;
     await prisma.syncLog.create({
       data: {
         direction: "TO_SHEET",
-        status: failed === 0 ? "SUCCESS" : "FAILED",
+        status: ok ? "SUCCESS" : "FAILED",
         message: `Đồng bộ hàng loạt ${synced}/${orders.length} đơn lên Google Sheets (${
-          failed === 0 ? "thành công toàn bộ" : `${failed} đơn lỗi`
+          ok ? "thành công toàn bộ" : `${failed} đơn lỗi${tabErrors ? `, ${tabErrors} tab lỗi` : ""}`
         })`,
       },
     });
 
-    return { ok: failed === 0, total: orders.length, synced, failed };
+    return {
+      ok,
+      total: orders.length,
+      synced,
+      failed,
+      error: ok ? undefined : "Không ghi được một số tab Google Sheet",
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     layoutCache.delete(cacheKey(cfg));
