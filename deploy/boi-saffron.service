@@ -20,6 +20,9 @@ Environment=HOSTNAME=127.0.0.1
 ExecStart=/usr/bin/node /opt/boi-saffron/node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3100
 Restart=always
 RestartSec=5
+# Các kết nối SSE (báo cáo realtime) có thể giữ tiến trình không thoát ngay khi nhận SIGTERM.
+# Chờ tối đa 5 giây rồi systemd gửi SIGKILL để lần deploy sau không bị treo 90 giây.
+TimeoutStopSec=5
 LimitNOFILE=65535
 StandardOutput=journal
 StandardError=journal

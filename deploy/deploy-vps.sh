@@ -66,44 +66,60 @@ npx prisma generate
 echo "[5/7] Cập nhật cấu trúc CSDL (prisma db push)..."
 npx prisma db push --skip-generate
 
-# Sao lưu bản build hiện tại để khôi phục nếu bước sau lỗi.
-rm -rf "$BACKUP_DIR"
-mkdir -p "$(dirname "$BACKUP_DIR")"
-HAS_BACKUP=0
-if [ -d .next ] && [ -f .next/BUILD_ID ]; then
-  cp -a .next "$BACKUP_DIR"
-  HAS_BACKUP=1
+# Cập nhật unit systemd nếu repo có thay đổi (ví dụ TimeoutStopSec để SSE không làm treo lệnh stop).
+if [ -f deploy/boi-saffron.service ] && [ -d /etc/systemd/system ]; then
+  if ! cmp -s deploy/boi-saffron.service "/etc/systemd/system/${SERVICE_NAME}.service"; then
+    install -m 644 deploy/boi-saffron.service "/etc/systemd/system/${SERVICE_NAME}.service"
+    systemctl daemon-reload
+  fi
 fi
 
+# Build vào thư mục tạm trong lúc bản cũ vẫn đang phục vụ (giảm thời gian gián đoạn).
+STAGE_DIR=".next-build"
+PREV_DIR=".next-prev"
+rm -rf "$STAGE_DIR" "$PREV_DIR" "$BACKUP_DIR"
+mkdir -p "$(dirname "$BACKUP_DIR")"
+
 restore_previous_build() {
-  if [ "$HAS_BACKUP" = "1" ]; then
-    rm -rf .next
+  systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+  rm -rf .next
+  if [ -d "$PREV_DIR" ]; then
+    mv "$PREV_DIR" .next
+  elif [ -d "$BACKUP_DIR" ]; then
     cp -a "$BACKUP_DIR" .next
   fi
 }
 
-echo "[6/7] Build Next.js..."
-systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+echo "[6/7] Build Next.js vào thư mục tạm..."
 # Bước lint + kiểm tra kiểu của Next.js cần hơn 2 GB heap trên VPS 3.8 GB RAM;
 # dùng 4096 MB (máy có sẵn 6 GB swap) để tránh lỗi "JavaScript heap out of memory".
-if ! NODE_OPTIONS="--max-old-space-size=4096" npm run build; then
-  echo "LỖI: build Next.js thất bại — khôi phục bản build trước." >&2
+if ! NODE_OPTIONS="--max-old-space-size=4096" NEXT_DIST_DIR="$STAGE_DIR" npm run build; then
+  echo "LỖI: build Next.js thất bại — giữ nguyên bản cũ đang chạy." >&2
+  rm -rf "$STAGE_DIR"
+  write_state "$(git rev-parse HEAD)" "failed"
+  exit 1
+fi
+
+echo "[7/7] Chuyển bản build mới & khởi động lại dịch vụ..."
+# Dừng dịch vụ trong thời gian ngắn để đổi thư mục build, sau đó khởi động lại ngay.
+systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+HAS_OLD=0
+if [ -d .next ] && [ -f .next/BUILD_ID ]; then
+  mv .next "$PREV_DIR"
+  HAS_OLD=1
+fi
+mv "$STAGE_DIR" .next
+systemctl start "$SERVICE_NAME"
+sleep 3
+if ! systemctl is-active --quiet "$SERVICE_NAME"; then
+  echo "LỖI: dịch vụ $SERVICE_NAME không chạy sau khi build — khôi phục bản build trước." >&2
   restore_previous_build
   systemctl start "$SERVICE_NAME" 2>/dev/null || true
   write_state "$(git rev-parse HEAD)" "failed"
   exit 1
 fi
-
-echo "[7/7] Khởi động lại dịch vụ..."
-systemctl start "$SERVICE_NAME"
-sleep 3
-if ! systemctl is-active --quiet "$SERVICE_NAME"; then
-  echo "LỖI: dịch vụ $SERVICE_NAME không chạy sau khi build — khôi phục bản build trước." >&2
-  systemctl stop "$SERVICE_NAME" 2>/dev/null || true
-  restore_previous_build
-  systemctl start "$SERVICE_NAME" 2>/dev/null || true
-  write_state "$(git rev-parse HEAD)" "failed"
-  exit 1
+if [ "$HAS_OLD" = "1" ]; then
+  rm -rf "$PREV_DIR"
 fi
 rm -rf "$BACKUP_DIR"
 
