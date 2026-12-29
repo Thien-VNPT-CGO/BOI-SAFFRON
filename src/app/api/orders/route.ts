@@ -47,7 +47,9 @@ export async function GET(req: NextRequest) {
 
     const orders = await prisma.order.findMany({
       where,
-      orderBy: [{ deliveryDate: "asc" }, { createdAt: "desc" }],
+      // Đơn mới nhất lên đầu, đơn cũ dần về sau (ưu tiên thời điểm tạo đơn;
+      // cùng thời điểm thì xếp theo ngày giao gần nhất rồi mã đơn giảm dần).
+      orderBy: [{ createdAt: "desc" }, { deliveryDate: "desc" }, { orderCode: "desc" }],
     });
 
     // Mỗi lần dashboard làm mới danh sách (10 giây/lần) sẽ kiểm tra xem đã tới chu kỳ

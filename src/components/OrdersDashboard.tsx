@@ -546,6 +546,17 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
 
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const timestamp = (value: string | null | undefined) => {
+      if (!value) return 0;
+      const t = Date.parse(value);
+      return Number.isFinite(t) ? t : 0;
+    };
+    // Sắp xếp đơn mới nhất lên đầu, đơn cũ dần về sau (giống thứ tự server trả về,
+    // đồng thời giữ đúng thứ tự khi vừa tạo đơn mới hoặc nhận cập nhật realtime).
+    const newestFirst = (a: SerializedOrder, b: SerializedOrder) =>
+      timestamp(b.createdAt) - timestamp(a.createdAt) ||
+      timestamp(b.deliveryDate) - timestamp(a.deliveryDate) ||
+      b.orderCode.localeCompare(a.orderCode, "vi");
     return orders.filter((o) => {
       if (activeTab !== "ALL" && o.customerType !== activeTab) return false;
       if (sourceFilter !== "ALL" && o.source !== sourceFilter) return false;
@@ -575,7 +586,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
       }
 
       return true;
-    });
+    }).sort(newestFirst);
   }, [orders, activeTab, sourceFilter, paymentFilter, statusFilter, dateFilter, search]);
 
   // Phân trang phía client: mỗi trang tối đa ORDERS_PER_PAGE đơn

@@ -14,7 +14,9 @@ export default async function HomePage() {
   // Nhân viên chỉ nhận danh sách đơn do chính mình tạo; ADMIN nhận toàn bộ đơn hàng.
   const rows = await prisma.order.findMany({
     where: isAdminUser(user) ? undefined : { createdById: user.id },
-    orderBy: [{ deliveryDate: "asc" }, { createdAt: "desc" }],
+    // Đơn mới nhất lên đầu, đơn cũ dần về sau (ưu tiên thời điểm tạo đơn;
+    // cùng thời điểm thì xếp theo ngày giao gần nhất rồi mã đơn giảm dần).
+    orderBy: [{ createdAt: "desc" }, { deliveryDate: "desc" }, { orderCode: "desc" }],
   });
 
   const initialOrders: SerializedOrder[] = rows.map((o) => ({
