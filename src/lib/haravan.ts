@@ -2,6 +2,7 @@ import crypto from "crypto";
 import type { Order } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { syncOrderToGoogleSheet } from "@/lib/google-sheets";
+import { notifyOrdersChanged } from "@/lib/order-events";
 
 export interface HaravanConfig {
   accessToken: string;
@@ -948,11 +949,14 @@ export async function upsertOrderFromHaravan(
     },
   });
 
+  notifyOrdersChanged("haravan-sync");
+
   // Tự động đẩy sang Google Sheets nếu đã cấu hình (kèm xử lý đổi tab nếu phân loại thay đổi)
   await syncOrderToGoogleSheet(saved.id, {
     previousCustomerType: existing?.customerType,
   });
   const fresh = await prisma.order.findUnique({ where: { id: saved.id } });
+  notifyOrdersChanged("haravan-sync");
   return { order: fresh ?? saved, isNew: !existing, skipped: false, matchedBy };
 }
 

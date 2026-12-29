@@ -10,6 +10,7 @@ import {
 } from "@/lib/auth";
 import { maybeRunWebsiteAutoSync } from "@/lib/website-orders";
 import { getRequestBaseUrl } from "@/lib/app-url";
+import { notifyOrdersChanged } from "@/lib/order-events";
 
 export async function GET(req: NextRequest) {
   try {
@@ -132,10 +133,12 @@ export async function POST(req: NextRequest) {
         },
       },
     });
+    notifyOrdersChanged("order-created");
 
     // Tự động đồng bộ sang Google Sheet nếu đã cấu hình
     await syncOrderToGoogleSheet(order.id, { baseUrl: getRequestBaseUrl(req) });
     const freshOrder = await prisma.order.findUnique({ where: { id: order.id } });
+    notifyOrdersChanged("order-created");
 
     return NextResponse.json({ order: freshOrder ?? order }, { status: 201 });
   } catch (error) {

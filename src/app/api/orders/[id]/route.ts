@@ -9,6 +9,7 @@ import {
 } from "@/lib/auth";
 import { getRequestBaseUrl } from "@/lib/app-url";
 import { deleteLogoPdf } from "@/lib/logo-files";
+import { notifyOrdersChanged } from "@/lib/order-events";
 
 export async function PATCH(
   req: NextRequest,
@@ -102,6 +103,10 @@ export async function PATCH(
       },
     });
 
+    // Báo realtime ngay khi DB đã cập nhật (không chờ đồng bộ Google Sheet xong)
+    // để bảng đơn và báo cáo doanh thu ở mọi trình duyệt cập nhật tức thì.
+    notifyOrdersChanged("order-updated");
+
     // Tự động cập nhật dòng tương ứng trên Google Sheet nếu đã cấu hình.
     // Nếu đơn đổi phân loại Cá nhân ↔ Doanh nghiệp, hệ thống tự xóa dòng cũ ở tab kia.
     await syncOrderToGoogleSheet(updated.id, {
@@ -109,6 +114,7 @@ export async function PATCH(
       baseUrl: getRequestBaseUrl(req),
     });
     const freshOrder = await prisma.order.findUnique({ where: { id: updated.id } });
+    notifyOrdersChanged("order-updated");
 
     return NextResponse.json({ order: freshOrder ?? updated });
   } catch (error) {
@@ -134,6 +140,7 @@ export async function DELETE(
       return forbiddenResponse("Bạn chỉ có thể quản lý các đơn hàng do chính bạn tạo.");
     }
     await prisma.order.delete({ where: { id } });
+    notifyOrdersChanged("order-deleted");
 
     // Xóa file logo PDF đính kèm trên ổ đĩa (nếu có) — lỗi file không ảnh hưởng việc xóa đơn
     await deleteLogoPdf(existing.id).catch((err) => {

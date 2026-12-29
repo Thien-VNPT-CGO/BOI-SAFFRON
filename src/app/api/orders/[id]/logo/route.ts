@@ -8,6 +8,7 @@ import {
 } from "@/lib/auth";
 import { syncOrderToGoogleSheet } from "@/lib/google-sheets";
 import { getRequestBaseUrl } from "@/lib/app-url";
+import { notifyOrdersChanged } from "@/lib/order-events";
 import { formatFileSize } from "@/lib/constants";
 import {
   MAX_LOGO_PDF_BYTES,
@@ -174,11 +175,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
       },
     });
 
+    notifyOrdersChanged("order-logo-updated");
+
     // Đồng bộ ngay dòng đơn (kèm link file logo PDF ở cột cuối) lên Google Sheet
     const sheetSync = await syncOrderToGoogleSheet(updated.id, {
       baseUrl: getRequestBaseUrl(req),
     });
     const freshOrder = await prisma.order.findUnique({ where: { id: updated.id } });
+    notifyOrdersChanged("order-logo-updated");
 
     return NextResponse.json(
       { order: freshOrder ?? updated, sheetSync },
@@ -231,10 +235,13 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
       },
     });
 
+    notifyOrdersChanged("order-logo-deleted");
+
     const sheetSync = await syncOrderToGoogleSheet(updated.id, {
       baseUrl: getRequestBaseUrl(req),
     });
     const freshOrder = await prisma.order.findUnique({ where: { id: updated.id } });
+    notifyOrdersChanged("order-logo-deleted");
 
     return NextResponse.json({ order: freshOrder ?? updated, sheetSync });
   } catch (error) {

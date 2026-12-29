@@ -145,6 +145,8 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const refreshLock = useRef(false);
+  const refreshQueuedRef = useRef<{ manual?: boolean } | null>(null);
+  const refreshOrdersRef = useRef<((options?: { manual?: boolean }) => void) | null>(null);
   const [activeTab, setActiveTab] = useState<"ALL" | "RETAIL" | "CORPORATE">("ALL");
   const [search, setSearch] = useState("");
   const [sourceFilter, setSourceFilter] = useState<string>("ALL");
@@ -167,11 +169,21 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
   const canCreateOrders = isAdmin || user.canCreateOrders;
 
   const refreshOrders = useCallback(async (options?: { manual?: boolean }) => {
-    if (refreshLock.current) return;
+    if (refreshLock.current) {
+      // Nếu đang có lượt tải dở (ví dụ đúng lúc polling chạy) thì xếp hàng đúng 1 lượt
+      // tiếp theo để không bỏ mất sự kiện realtime / thao tác bấm "Làm mới".
+      refreshQueuedRef.current = {
+        manual: Boolean(options?.manual || refreshQueuedRef.current?.manual),
+      };
+      if (options?.manual) setRefreshing(true);
+      return;
+    }
     refreshLock.current = true;
     if (options?.manual) setRefreshing(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 15000);
     try {
-      const res = await fetch("/api/orders", { cache: "no-store" });
+      const res = await fetch("/api/orders", { cache: "no-store", signal: controller.signal });
       if (res.status === 401) {
         window.location.assign("/login");
         return;
@@ -184,10 +196,24 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
     } catch {
       // Bỏ qua lỗi mạng tạm thời — lần đồng bộ realtime kế tiếp sẽ tự thử lại
     } finally {
+      window.clearTimeout(timeoutId);
       refreshLock.current = false;
-      if (options?.manual) setRefreshing(false);
+      if (options?.manual && !refreshQueuedRef.current?.manual) setRefreshing(false);
+      const queued = refreshQueuedRef.current;
+      refreshQueuedRef.current = null;
+      if (queued) {
+        window.setTimeout(() => {
+          refreshOrdersRef.current?.(queued);
+        }, 0);
+      }
     }
   }, []);
+
+  useEffect(() => {
+    refreshOrdersRef.current = (options) => {
+      void refreshOrders(options);
+    };
+  }, [refreshOrders]);
 
   // Đồng bộ realtime: tự làm mới mỗi 10 giây + khi quay lại tab / focus cửa sổ
   useEffect(() => {
@@ -206,6 +232,59 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
       window.clearInterval(interval);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [refreshOrders]);
+
+  // Realtime đẩy từ server (SSE): khi đơn hàng thay đổi ở bất kỳ đâu (tạo/sửa/xóa,
+  // đồng bộ website boisaffron.vn, webhook Haravan...) server báo ngay → tải lại danh sách
+  // tức thì để bảng đơn và báo cáo doanh thu cập nhật không phải chờ nhịp polling 10 giây.
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof EventSource === "undefined") return;
+    let source: EventSource | null = null;
+    let closed = false;
+    let connectedBefore = false;
+    let debounceTimer: number | null = null;
+    let reconnectTimer: number | null = null;
+
+    const scheduleRefresh = () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      // Gộp nhiều sự kiện liên tiếp (ví dụ đồng bộ 30 đơn website) thành 1 lần tải
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void refreshOrdersRef.current?.();
+      }, 250);
+    };
+
+    const connect = () => {
+      if (closed) return;
+      source = new EventSource("/api/orders/stream");
+      source.addEventListener("orders", scheduleRefresh);
+      source.addEventListener("ready", () => {
+        // Lần kết nối đầu tiên dùng dữ liệu server render sẵn; các lần kết nối lại
+        // (server khởi động lại / mạng chập chờn) thì tải lại để bắt kịp thay đổi.
+        if (connectedBefore) scheduleRefresh();
+        connectedBefore = true;
+      });
+      source.onerror = () => {
+        if (closed) return;
+        // EventSource tự kết nối lại khi mạng lỗi; nếu server đóng hẳn (ví dụ 401/500)
+        // thì thử lại sau 15 giây. Polling 10 giây vẫn là phương án dự phòng.
+        if (source && source.readyState === EventSource.CLOSED) {
+          if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+          reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = null;
+            connect();
+          }, 15000);
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      source?.close();
     };
   }, [refreshOrders]);
 

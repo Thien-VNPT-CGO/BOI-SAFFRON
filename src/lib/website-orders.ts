@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Order } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { syncOrderToGoogleSheet } from "@/lib/google-sheets";
+import { notifyOrdersChanged } from "@/lib/order-events";
 
 /* ============================================================================
  *  KẾT NỐI WEBSITE QUẢN TRỊ BOISAFFRON.VN (REALTIME POLLING)
@@ -1580,6 +1581,8 @@ async function upsertWebsiteOrder(
       },
     });
 
+    // Báo realtime ngay khi đơn đã vào DB (không chờ đồng bộ Google Sheet)
+    notifyOrdersChanged("website-sync");
     await syncOrderToGoogleSheet(created.id);
     const fresh = await prisma.order.findUnique({ where: { id: created.id } });
     return { order: fresh ?? created, isNew: true, changed: true };
@@ -1643,6 +1646,8 @@ async function upsertWebsiteOrder(
     },
   });
 
+  // Báo realtime ngay khi DB đã cập nhật trạng thái/giá trị đơn từ website
+  notifyOrdersChanged("website-sync");
   await syncOrderToGoogleSheet(updated.id);
   const fresh = await prisma.order.findUnique({ where: { id: updated.id } });
   return { order: fresh ?? updated, isNew: false, changed: true };
@@ -1770,6 +1775,12 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
       durationMs,
     };
     await writeLastSyncState(state);
+
+    // Có đơn mới hoặc đơn đổi trạng thái → báo ngay tới mọi trình duyệt đang mở app
+    // để bảng đơn và báo cáo doanh thu cập nhật tức thì.
+    if (created > 0 || updated > 0) {
+      notifyOrdersChanged("website-sync");
+    }
 
     return {
       ok: true,

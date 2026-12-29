@@ -310,8 +310,11 @@ export default function RevenueReport({ orders, lastUpdatedAt, refreshing, onRef
         preset,
         from: preset === "CUSTOM" ? fromInput : null,
         to: preset === "CUSTOM" ? toInput : null,
+        // Mỗi lần dữ liệu được làm mới (realtime hoặc polling) dùng đúng thời điểm cập nhật
+        // làm mốc "hiện tại" để kỳ Hôm nay / Tháng này / Năm nay tự chuyển kỳ khi sang ngày mới.
+        now: lastUpdatedAt ?? undefined,
       }),
-    [orders, preset, fromInput, toInput]
+    [orders, preset, fromInput, toInput, lastUpdatedAt]
   );
 
   const { kpis, period } = report;

@@ -86,8 +86,9 @@ Tỷ trọng khách lẻ / doanh nghiệp, hóa đơn VAT đã xuất, đơn h�
 
 ## 5. Dữ liệu realtime
 
-- Báo cáo **tự động tính lại** ngay khi đơn hàng thay đổi trong app (tạo đơn, sửa nhanh ngày giao / thanh toán / trạng thái, xóa đơn) hoặc khi đồng bộ Haravan / Google Sheets.
-- Ngoài ra, app tự làm mới danh sách đơn **mỗi 10 giây**, khi quay lại tab trình duyệt hoặc focus cửa sổ → báo cáo, KPI và biểu đồ tự cập nhật theo.
+- Báo cáo **tự động tính lại** ngay khi đơn hàng thay đổi: tạo đơn, sửa nhanh ngày giao / thanh toán / trạng thái, xóa đơn, tải/xóa logo PDF, đồng bộ đơn từ website boisaffron.vn hoặc Haravan.
+- Server **đẩy sự kiện realtime** (SSE tại `GET /api/orders/stream`) tới mọi trình duyệt đang mở app ngay khi dữ liệu đơn trong DB thay đổi — kể cả khi thay đổi đến từ tài khoản nhân viên khác hoặc tiến trình đồng bộ website chạy nền — nên báo cáo, KPI và biểu đồ cập nhật **tức thì**, không cần tải lại trang.
+- Dự phòng: app vẫn tự làm mới danh sách đơn **mỗi 10 giây**, khi quay lại tab trình duyệt, focus cửa sổ hoặc khi kết nối realtime được thiết lập lại → báo cáo, KPI và biểu đồ tự cập nhật theo.
 - Nút **Làm mới** cạnh nhãn “Dữ liệu trực tiếp” để tải lại ngay lập tức; nhãn hiển thị **thời điểm cập nhật gần nhất**.
 
 ---
@@ -118,7 +119,9 @@ Tỷ trọng khách lẻ / doanh nghiệp, hóa đơn VAT đã xuất, đơn h�
 | `src/lib/accounting.ts` | Hàm thuần tính toàn bộ báo cáo (`buildRevenueReport`), kỳ báo cáo (`resolveReportPeriod`), kỳ trước (`resolvePreviousPeriod`), xuất CSV (`buildRevenueReportCsv`), định dạng tiền rút gọn (`formatVNDShort`) |
 | `src/components/RevenueCharts.tsx` | Biểu đồ SVG tự vẽ (không cần thư viện ngoài): `TrendChart`, `DonutChart`, `StackedBar`, `Sparkline`, `CollectionGauge` |
 | `src/components/RevenueReport.tsx` | Giao diện tab báo cáo: hero + bộ lọc kỳ, KPI, biểu đồ, báo cáo kết quả, cân đối, bảng kê, top đơn/khách, CSV, in |
-| `src/components/OrdersDashboard.tsx` | Thanh chuyển chế độ xem “Quản lý đơn hàng / Báo cáo doanh thu”, tự làm mới realtime mỗi 10 giây, hỗ trợ `?tab=report` |
+| `src/components/OrdersDashboard.tsx` | Thanh chuyển chế độ xem “Quản lý đơn hàng / Báo cáo doanh thu”, lắng nghe SSE realtime + tự làm mới dự phòng mỗi 10 giây, hỗ trợ `?tab=report` |
+| `src/lib/order-events.ts` | Trung tâm sự kiện trong tiến trình server: `notifyOrdersChanged()` / `subscribeOrderChanges()` |
+| `src/app/api/orders/stream/route.ts` | Kênh SSE `GET /api/orders/stream` (yêu cầu đăng nhập) đẩy sự kiện `orders` tới trình duyệt |
 | `src/app/globals.css` | Kiểu in ấn báo cáo (`@media print`) |
 
 - Báo cáo được tính **phía trình duyệt** từ danh sách đơn đã tải qua `GET /api/orders` (API đã được bảo vệ đăng nhập), nên không phát sinh thêm truy vấn DB và luôn đồng bộ với bảng đơn hàng.
