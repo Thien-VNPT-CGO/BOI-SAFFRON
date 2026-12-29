@@ -14,6 +14,22 @@ type CellFormat = sheets_v4.Schema$CellFormat;
 type Request = sheets_v4.Schema$Request;
 type GridRange = sheets_v4.Schema$GridRange;
 
+/**
+ * Google Sheets API chỉ chấp nhận một tập trường phẳng cho ConditionalFormatRule.format
+ * (bold, italic, strikethrough, foregroundColor, foregroundColorStyle, backgroundColor,
+ * backgroundColorStyle) — không dùng textFormat lồng nhau. Type Schema$CellFormat của
+ * googleapis lại mô tả CellFormat đầy đủ nên phải ép kiểu khi gửi request.
+ */
+type ConditionalFormatRuleFormat = {
+  backgroundColor?: sheets_v4.Schema$Color;
+  foregroundColor?: sheets_v4.Schema$Color;
+  bold?: boolean;
+};
+
+function conditionalFormat(fmt: ConditionalFormatRuleFormat): CellFormat {
+  return fmt as unknown as CellFormat;
+}
+
 /* ============================================================================
  *  TIỆN ÍCH MÀU SẮC & TOẠ ĐỘ Ô
  * ========================================================================== */
@@ -366,10 +382,11 @@ export function buildTabStyleRequests(
           ranges: [range(sheetId, DATA_START_INDEX, GRID_ROWS, col, col + 1)],
           booleanRule: {
             condition: { type: "TEXT_EQ", values: [{ userEnteredValue: label }] },
-            format: {
+            format: conditionalFormat({
               backgroundColor: hexToRgb(bg),
-              textFormat: { foregroundColor: hexToRgb(fg), bold },
-            },
+              foregroundColor: hexToRgb(fg),
+              bold,
+            }),
           },
         },
       },
@@ -421,10 +438,11 @@ export function buildTabStyleRequests(
         ],
         booleanRule: {
           condition: { type: "CUSTOM_FORMULA", values: [{ userEnteredValue: overdueFormula }] },
-          format: {
+          format: conditionalFormat({
             backgroundColor: hexToRgb("#FDE2E1"),
-            textFormat: { foregroundColor: hexToRgb("#B91C1C"), bold: true },
-          },
+            foregroundColor: hexToRgb("#B91C1C"),
+            bold: true,
+          }),
         },
       },
     },
@@ -443,9 +461,10 @@ export function buildTabStyleRequests(
             type: "CUSTOM_FORMULA",
             values: [{ userEnteredValue: `=LEFT($${logoL}${DATA_START_ROW},4)="http"` }],
           },
-          format: {
-            textFormat: { foregroundColor: hexToRgb("#1D4ED8"), underline: true },
-          },
+          format: conditionalFormat({
+            foregroundColor: hexToRgb("#1D4ED8"),
+            bold: true,
+          }),
         },
       },
     },
