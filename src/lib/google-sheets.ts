@@ -415,6 +415,23 @@ export async function testGoogleSheetsConnection(): Promise<{
 /* ============================================================================
  *  ĐỒNG BỘ ĐƠN HÀNG (UPSERT THEO MÃ ĐƠN — REALTIME)
  * ========================================================================== */
+/** Đọc danh sách mã đơn (cột A từ dòng 6, đã trim, bỏ các dòng trống cuối). */
+async function readSheetOrderCodes(
+  sheets: sheets_v4.Sheets,
+  spreadsheetId: string,
+  tabName: string
+): Promise<string[]> {
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `${quoteTab(tabName)}!A${DATA_START_ROW}:A`,
+  });
+  const rows = res.data.values || [];
+  const codes = rows.map((r) => String(r?.[0] || "").trim());
+  let last = codes.length - 1;
+  while (last >= 0 && !codes[last]) last--;
+  return codes.slice(0, last + 1);
+}
+
 /**
  * Đọc cột A (Mã đơn) từ dòng 6. Trả về danh sách mã (đã trim, cắt bỏ dòng trống cuối)
  * và số dòng trống kế tiếp cần ghi cho đơn mới.
@@ -424,18 +441,19 @@ async function readOrderCodeColumn(
   spreadsheetId: string,
   tabName: string
 ): Promise<{ codes: string[]; nextRow: number }> {
-  const res = await sheets.spreadsheets.values.get({
-    spreadsheetId,
-    range: `${quoteTab(tabName)}!A${DATA_START_ROW}:A`,
-  });
-  const rows = res.data.values || [];
-  const codes = rows.map((r) => String(r?.[0] || "").trim());
-  let last = codes.length - 1;
-  while (last >= 0 && !codes[last]) last--;
+  const codes = await readSheetOrderCodes(sheets, spreadsheetId, tabName);
   return {
-    codes: codes.slice(0, last + 1),
-    nextRow: DATA_START_ROW + last + 1,
+    codes,
+    nextRow: DATA_START_ROW + codes.length,
   };
+}
+
+function sheetCodesMatch(actual: string[], orders: Order[]): boolean {
+  if (actual.length !== orders.length) return false;
+  for (let i = 0; i < orders.length; i++) {
+    if (actual[i] !== orders[i].orderCode.trim()) return false;
+  }
+  return true;
 }
 
 /* ============================================================================
@@ -515,26 +533,44 @@ async function rewriteTabRows(
   }
 
   const rowIndexById = new Map<string, number>();
-  for (let i = 0; i < orders.length; i += 100) {
-    const chunk = orders.slice(i, i + 100);
-    const startRow = DATA_START_ROW + i;
-    const endRow = startRow + chunk.length - 1;
-    await sheets.spreadsheets.values.update({
-      spreadsheetId: cfg.sheetId,
-      range: `${tab}!A${startRow}:${lastCol}${endRow}`,
-      valueInputOption: "USER_ENTERED",
-      requestBody: { values: chunk.map((order) => mapOrderToRow(order, { logoBaseUrl })) },
-    });
-    chunk.forEach((order, idx) => rowIndexById.set(order.id, startRow + idx));
-  }
 
-  // Xóa các dòng dữ liệu cũ còn sót phía dưới khi số đơn giảm bớt
-  if (previousLastRow > lastNewRow) {
-    const clearStart = Math.max(DATA_START_ROW, lastNewRow + 1);
-    await sheets.spreadsheets.values.clear({
-      spreadsheetId: cfg.sheetId,
-      range: `${tab}!A${clearStart}:${lastCol}${previousLastRow}`,
-    });
+  const writeRowsOnce = async (): Promise<void> => {
+    for (let i = 0; i < orders.length; i += 100) {
+      const chunk = orders.slice(i, i + 100);
+      const startRow = DATA_START_ROW + i;
+      const endRow = startRow + chunk.length - 1;
+      await sheets.spreadsheets.values.update({
+        spreadsheetId: cfg.sheetId,
+        range: `${tab}!A${startRow}:${lastCol}${endRow}`,
+        valueInputOption: "USER_ENTERED",
+        requestBody: { values: chunk.map((order) => mapOrderToRow(order, { logoBaseUrl })) },
+      });
+      chunk.forEach((order, idx) => rowIndexById.set(order.id, startRow + idx));
+    }
+
+    // Xóa các dòng dữ liệu cũ còn sót phía dưới khi số đơn giảm bớt
+    if (previousLastRow > lastNewRow) {
+      const clearStart = Math.max(DATA_START_ROW, lastNewRow + 1);
+      await sheets.spreadsheets.values.clear({
+        spreadsheetId: cfg.sheetId,
+        range: `${tab}!A${clearStart}:${lastCol}${previousLastRow}`,
+      });
+    }
+  };
+
+  await writeRowsOnce();
+
+  // Đọc lại để chắc chắn dữ liệu đã ghi đủ và đúng thứ tự trên Sheet.
+  // Nếu Google Sheets trả về thiếu/lệch (hiếm gặp do lỗi tạm thời), ghi lại 1 lần rồi kiểm tra lần nữa.
+  let actualCodes = await readSheetOrderCodes(sheets, cfg.sheetId, spec.tabName);
+  if (!sheetCodesMatch(actualCodes, orders)) {
+    await writeRowsOnce();
+    actualCodes = await readSheetOrderCodes(sheets, cfg.sheetId, spec.tabName);
+    if (!sheetCodesMatch(actualCodes, orders)) {
+      throw new Error(
+        `Ghi tab "${spec.tabName}" chưa khớp: Sheet có ${actualCodes.length}/${orders.length} đơn sau khi ghi lại.`
+      );
+    }
   }
 
   return { rowIndexById, previousCodes };
@@ -788,9 +824,6 @@ async function syncAllOrdersToGoogleSheetUnlocked(onlyPending = false): Promise<
       where: onlyPending ? { syncStatus: { not: "SYNCED" } } : undefined,
       orderBy: SHEET_ORDER_BY,
     });
-    if (orders.length === 0) {
-      return { ok: true, total: 0, synced: 0, failed: 0 };
-    }
 
     const pendingByKind: Record<SheetTabKind, number> = { RETAIL: 0, CORPORATE: 0 };
     for (const order of orders) pendingByKind[tabKindOf(order)] += 1;
@@ -848,4 +881,104 @@ async function syncAllOrdersToGoogleSheetUnlocked(onlyPending = false): Promise<
     });
     return { ok: false, total: orders.length, synced, failed: orders.length - synced, error: msg };
   }
+}
+
+/* ============================================================================
+ *  TỰ KIỂM TRA ĐỊNH KỲ: SO KHỚP GOOGLE SHEET VỚI ỨNG DỤNG & TỰ ĐỒNG BỘ LẠI
+ * ========================================================================== */
+
+let sheetGuardKick: ReturnType<typeof setTimeout> | null = null;
+let sheetGuardTimer: ReturnType<typeof setInterval> | null = null;
+let sheetGuardRunning = false;
+
+/**
+ * So sánh danh sách mã đơn trên từng tab Google Sheet với CSDL ứng dụng.
+ * Nếu thiếu/thừa/lệch thứ tự (VD: Sheet bị xóa dòng ngoài ý muốn) thì tự ghi lại toàn bộ tab.
+ */
+export function checkAndHealGoogleSheetDrift(): Promise<{
+  checked: boolean;
+  healed?: boolean;
+  detail?: string;
+}> {
+  if (sheetGuardRunning) return Promise.resolve({ checked: false });
+  sheetGuardRunning = true;
+
+  const run = async (): Promise<{ checked: boolean; healed?: boolean; detail?: string }> => {
+    try {
+      const cfg = await getGoogleSheetsConfig();
+      if (!isConfigReady(cfg)) return { checked: false };
+
+      return await runSheetMutationExclusive(async () => {
+        const sheets = createSheetsClient(cfg);
+        const mismatches: string[] = [];
+
+        for (const kind of ["RETAIL", "CORPORATE"] as const) {
+          const { tabName } = tabConfigForKind(cfg, kind);
+          const expected = await prisma.order.findMany({
+            where: tabKindWhere(kind),
+            orderBy: SHEET_ORDER_BY,
+            select: { orderCode: true },
+          });
+          const expectedCodes = expected.map((o) => o.orderCode.trim());
+          const actualCodes = await readSheetOrderCodes(sheets, cfg.sheetId, tabName);
+          const same =
+            actualCodes.length === expectedCodes.length &&
+            expectedCodes.every((code, i) => code === actualCodes[i]);
+          if (!same) {
+            mismatches.push(`${tabName}: Sheet ${actualCodes.length}/${expectedCodes.length} đơn`);
+          }
+        }
+
+        if (mismatches.length === 0) return { checked: true, healed: false };
+
+        const detail = mismatches.join("; ");
+        const res = await syncAllOrdersToGoogleSheetUnlocked(false);
+        await prisma.syncLog
+          .create({
+            data: {
+              direction: "TO_SHEET",
+              status: res.ok ? "SUCCESS" : "FAILED",
+              message: res.ok
+                ? `Tự kiểm tra phát hiện Google Sheet lệch (${detail}) → đã đồng bộ lại ${res.synced}/${res.total} đơn`
+                : `Tự kiểm tra phát hiện Google Sheet lệch (${detail}) → đồng bộ lại thất bại: ${
+                    res.error || "lỗi không xác định"
+                  }`,
+            },
+          })
+          .catch(() => undefined);
+
+        return { checked: true, healed: res.ok, detail };
+      });
+    } catch (err) {
+      console.error("[sheet-guard] Lỗi tự kiểm tra Google Sheet:", err);
+      return { checked: false };
+    } finally {
+      sheetGuardRunning = false;
+    }
+  };
+
+  return run();
+}
+
+/** Bộ hẹn giờ tự kiểm tra Google Sheet (gọi 1 lần từ src/instrumentation.ts). */
+export function startGoogleSheetGuardTimer(): void {
+  if (sheetGuardTimer) return;
+
+  const tick = () => {
+    void checkAndHealGoogleSheetDrift();
+  };
+
+  sheetGuardKick = setTimeout(tick, 30000);
+  sheetGuardTimer = setInterval(tick, 60000);
+
+  const unref = (handle: unknown) => {
+    const maybe = handle as { unref?: () => void } | null;
+    try {
+      maybe?.unref?.();
+    } catch {
+      // Không bắt buộc phải unref
+    }
+  };
+  unref(sheetGuardKick);
+  unref(sheetGuardTimer);
 }
