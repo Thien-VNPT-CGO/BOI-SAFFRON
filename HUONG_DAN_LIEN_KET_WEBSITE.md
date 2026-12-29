@@ -12,14 +12,16 @@
 
 ## 2. Cách cấu hình trên giao diện (chỉ làm 1 lần)
 
-> **Điều kiện tiên quyết trên website:** tài khoản quản trị `/@admin` phải được cấp quyền **Đơn hàng → Danh sách đơn hàng**. Vào `/@admin` → **Admin → Groups** → nhóm chứa tài khoản (nhóm `Admin`, ID #5) → **Phân quyền** → tích **Danh sách đơn hàng** (nếu cần xem trạng thái/thanh toán ở trang chi tiết, tích thêm **Trạng thái đơn hàng**, **Phương thức thanh toán**, **Phương thức vận chuyển**) → Lưu. Nếu chưa tích, mọi truy cập `?mod=order...` sẽ bị chuyển về trang tổng quan và app báo lỗi *"Tài khoản quản trị website không có quyền truy cập mục Quản lý đơn hàng"*.
+> **Điều kiện tiên quyết trên website:** tài khoản quản trị `/@admin` phải được cấp quyền **Đơn hàng → Danh sách đơn hàng**. Vào `/@admin` → **Admin → Groups** → nhóm chứa tài khoản (nhóm `Admin`, ID #5) → **Phân quyền** → tích **Đơn hàng** (`act[13]`, gồm cả **Danh sách đơn hàng**) → Lưu. Nếu chưa tích (hoặc website đang lỗi/khóa module), mọi truy cập `?mod=order...` sẽ bị chuyển về trang tổng quan và app báo lỗi *"Tài khoản quản trị website không có quyền truy cập mục Quản lý đơn hàng"*.
+>
+> **Đường dẫn chuẩn (sau bản cập nhật CMS 28/12/2026):** `https://boisaffron.vn/@admin/?mod=order&menu=13.5` (link cũ `menu=6.5` / `menu=12.6` được website chuyển hướng 303 về `menu=13.5`; trang chi tiết `?mod=order&act=detail&id=<id>&menu=13.5`). Trang danh sách mới có 30 đơn/trang, tổng số đơn ở `span.totalform` (hiện ~1.229 đơn), phân trang ở `input.page-input-number` (`data-total`, `data-current`).
 
 1. Đăng nhập app bằng tài khoản quản trị.
 2. Bấm **Liên kết Website** ở header → nhập **mật khẩu bảo vệ cấu hình** (mặc định `Master@2027`, xem mục 6 của `HUONG_DAN_DANG_NHAP.md`) → **Mở khóa**.
 3. Trong hộp thoại **Liên kết Website boisaffron.vn**:
-   - **Link quản trị website:** mặc định `https://boisaffron.vn/@admin/`. Có thể dán nguyên link danh sách đơn hàng (`https://boisaffron.vn/@admin/?mod=order&slorder_status=0&menu=12.6`), hệ thống tự lấy phần địa chỉ quản trị.
+   - **Link quản trị website:** mặc định `https://boisaffron.vn/@admin/`. Có thể dán nguyên link danh sách đơn hàng (`https://boisaffron.vn/@admin/?mod=order&menu=13.5`), hệ thống tự lấy phần địa chỉ quản trị.
    - **Tên đăng nhập quản trị website:** tài khoản bạn dùng để đăng nhập `/@admin` (không phải tài khoản của app).
-   - **Mật khẩu quản trị website:** nhập một lần; các lần sau để trống nếu muốn giữ nguyên mật khẩu đã lưu (có nút con mắt để hiện/ẩn khi nhập).
+   - **Mật khẩu quản trị website:** nhập một lần; các lần sau **để trống** nếu muốn giữ nguyên mật khẩu đã lưu (có nút con mắt để hiện/ẩn khi nhập). **Lưu ý:** chỉ nhập khi thật sự muốn đổi mật khẩu — nhập lại mật khẩu cũ/sai sẽ ghi đè mật khẩu đúng đang lưu và đồng bộ sẽ báo `Đăng nhập website thất bại: Wrong username or password`.
    - **Tần suất tự động kiểm tra đơn mới:** mặc định 60 giây (khuyên dùng).
    - **Tự động lấy đơn mới & cập nhật trạng thái realtime:** bật mặc định.
 4. Bấm **Lưu cấu hình** → thông báo “Đã lưu cấu hình!”, hiện nhãn **✓ Đã lưu mật khẩu**, ô mật khẩu được xóa trắng.
@@ -116,7 +118,7 @@ Lịch sử đồng bộ website ghi vào `SyncLog` với `direction = "FROM_WEB
 | `Tài khoản quản trị website đang yêu cầu xác thực OTP...` | Tài khoản đang bật OTP nên không thể đăng nhập tự động. Tắt OTP cho tài khoản này hoặc tạo/dùng tài khoản quản trị không yêu cầu OTP. |
 | `Website đang bảo trì, vui lòng thử lại sau.` | Website tạm bảo trì/nâng cấp — hệ thống sẽ tự thử lại ở chu kỳ sau. |
 | `Website không phản hồi sau 15 giây...` / `Không kết nối được tới website (ENOTFOUND, ECONNREFUSED...)` | Kiểm tra mạng/máy chủ, DNS, tường lửa; thử lại. |
-| `Tài khoản quản trị website không có quyền truy cập mục Quản lý đơn hàng...` | Tài khoản `/@admin` đang thiếu quyền **Đơn hàng → Danh sách đơn hàng** (website chuyển `?mod=order...` về trang tổng quan). Vào `/@admin` → **Admin → Groups** → nhóm của tài khoản (nhóm `Admin`, ID #5) → **Phân quyền** → tích **Danh sách đơn hàng** → Lưu, rồi bấm **Kiểm tra kết nối** lại. Hoặc dùng tài khoản quản trị khác đã có quyền xem danh sách đơn hàng. |
+| `Tài khoản quản trị website không có quyền truy cập mục Quản lý đơn hàng...` | Tài khoản `/@admin` đang thiếu quyền **Đơn hàng** (`act[13]`), hoặc website đang lỗi/khóa module `order` (website chuyển `?mod=order...` về trang tổng quan `/@admin/`). Kiểm tra: đăng nhập `/@admin` bằng trình duyệt, mở **Đơn hàng → Danh sách đơn hàng** (hoặc bấm "Xem tất cả đơn" ở dashboard) — nếu chính trình duyệt cũng bị chuyển về trang tổng quan thì lỗi thuộc website (báo đơn vị phát triển website kiểm tra bản cập nhật CMS/template, khôi phục module `order` + menu `?mod=order&menu=13.5`). Nếu trình duyệt xem được bình thường thì vào **Admin → Groups** → nhóm `Admin` (ID #5) → **Phân quyền** → tích **Đơn hàng** (`act[13]`) → Lưu, rồi bấm **Kiểm tra kết nối** lại. |
 | `Không nhận diện được trang danh sách đơn hàng...` / `Không đọc được trang chi tiết đơn hàng #...` | Website đổi giao diện hoặc đường dẫn quản trị khác; kiểm tra lại **Link quản trị website**. Nếu website vừa thay đổi cấu trúc HTML, cần cập nhật bộ đọc dữ liệu trong `src/lib/website-orders.ts`. |
 | `Phiên đăng nhập website không hợp lệ...` | Phiên bị từ chối ngay sau khi đăng nhập — lưu lại mật khẩu và thử **Kiểm tra kết nối**. |
 | Nút **Đồng bộ ngay** bị khóa | Đang có thay đổi chưa lưu → bấm **Lưu cấu hình** trước; hoặc chưa cấu hình tài khoản website. |

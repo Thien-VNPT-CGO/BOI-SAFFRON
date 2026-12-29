@@ -1051,6 +1051,16 @@ function isOrderListHtml(html: string): boolean {
  * Cần nhận diện để báo lỗi rõ ràng thay vì coi như danh sách có 0 đơn.
  */
 function isAdminDashboardHtml(html: string): boolean {
+  // Từ bản cập nhật CMS 28/12/2026, trang "Danh sách đơn hàng" (?mod=order&menu=13.5)
+  // cũng nhúng biểu đồ doanh thu và biến modulePage = '?mod=order&act=statistical'
+  // giống trang tổng quan. Vì vậy phải loại trừ trang có thẻ đơn / ô chọn đơn / ô phân trang
+  // trước khi kết luận đây là dashboard (nếu không sẽ báo lỗi quyền sai).
+  const looksLikeOrderListPage =
+    /id\s*=\s*["']\d+ordercode["']/i.test(html) ||
+    /name\s*=\s*["']orderlist\[\]["']/i.test(html) ||
+    /\bpage-input-number\b/.test(html);
+  if (looksLikeOrderListPage) return false;
+
   const text = stripHtml(html);
   return (
     /Danh\s+sách\s+đơn\s+hàng\s+gần\s+nhất/i.test(text) ||
@@ -1276,7 +1286,9 @@ async function fetchAdminPage(
 async function fetchOrderListPage(cfg: WebsiteConfig, page: number): Promise<WebsiteParsedOrderList> {
   const { html } = await fetchAdminPage(
     cfg,
-    { mod: "order", menu: "12.6", page: String(page) },
+    // URL chuẩn của danh sách đơn hàng sau bản cập nhật CMS 28/12/2026
+    // (menu=6.5 / menu=12.6 cũ được website chuyển hướng 303 về menu=13.5).
+    { mod: "order", menu: "13.5", page: String(page) },
     20000
   );
   if (isAdminDashboardHtml(html)) {
@@ -1297,7 +1309,7 @@ async function fetchOrderListPage(cfg: WebsiteConfig, page: number): Promise<Web
 async function fetchOrderDetail(cfg: WebsiteConfig, orderId: string): Promise<WebsiteOrderDetail> {
   const { html } = await fetchAdminPage(
     cfg,
-    { mod: "order", act: "detail", id: orderId, menu: "5.5" },
+    { mod: "order", act: "detail", id: orderId, menu: "13.5" },
     20000
   );
   if (
