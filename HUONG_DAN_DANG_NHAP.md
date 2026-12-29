@@ -63,8 +63,8 @@ Script sẽ:
 
 - Trang `/`
 - `GET /api/auth/me`, `POST /api/auth/logout`, `POST /api/auth/change-password`
-- Toàn bộ `/api/orders*`, `/api/settings`, `/api/sync/*`, `/api/haravan/sync`, `/api/website`
-- Riêng `/api/settings` (trừ `/api/settings/unlock`), `/api/sync/logs`, `/api/haravan/sync`, `/api/website` và `/api/sync/sheets` (trừ `sync_one`) còn cần **mở khóa bằng mật khẩu cấu hình** (mục 6)
+- Toàn bộ `/api/orders*`, `/api/users*`, `/api/settings`, `/api/sync/*`, `/api/haravan/sync`, `/api/website`
+- Riêng `/api/users*`, `/api/settings` (trừ `/api/settings/unlock`), `/api/sync/logs`, `/api/haravan/sync`, `/api/website` và `/api/sync/sheets` (trừ `sync_one`) chỉ dành cho **ADMIN**; các API cấu hình còn cần **mở khóa bằng mật khẩu cấu hình** (mục 6)
 
 ## 6. Mật khẩu bảo vệ 3 chức năng cấu hình (Website, Haravan & Google Sheet)
 
@@ -86,7 +86,20 @@ Script sẽ:
 - Mở khóa qua `POST /api/settings/unlock` (`{ "password": "..." }`), kiểm tra trạng thái `GET /api/settings/unlock`, khóa lại `DELETE /api/settings/unlock`.
 - Lưu ý: đây là lớp bảo vệ **bổ sung** sau khi đã đăng nhập tài khoản quản trị.
 
-## 7. Cấu trúc mã nguồn chính
+## 7. Tài khoản nhân viên & phân quyền tạo đơn hàng
+
+- Chỉ **ADMIN** thấy nút **Quản lý tài khoản** ở header và gọi được `/api/users*`.
+- Trong hộp thoại **Quản lý tài khoản nhân viên**, admin có thể:
+  - Tạo tài khoản nhân viên (`role = STAFF`) với tên đăng nhập, tên hiển thị, mật khẩu ban đầu (hoặc để trống để hệ thống tự sinh dạng `XXXX-XXXX-XXXX`) và bật/tắt **Cho phép tạo đơn hàng**.
+  - Bật/tắt quyền tạo đơn hàng của từng nhân viên bất cứ lúc nào (có hiệu lực ngay ở phía server).
+  - **Cấp lại MK**: sinh mật khẩu tạm mới, bật lại cờ bắt buộc đổi mật khẩu và thu hồi mọi phiên đăng nhập cũ của nhân viên đó.
+- Nhân viên được cấp quyền tạo đơn hàng sẽ thấy nút **Tạo đơn mới**; khi tạo đơn, hệ thống ghi nhận người tạo (`createdById`, `createdByUsername`, `createdByName`).
+- Nhân viên (mọi vai trò không phải ADMIN) **chỉ thấy và quản lý được các đơn hàng do chính mình tạo**: danh sách, tìm kiếm, cập nhật, xóa, xem/tải lên/xóa file logo PDF và đồng bộ nhanh 1 đơn. Mọi API đều kiểm tra quyền sở hữu ở server, không chỉ ẩn giao diện.
+- Đơn hàng cũ chưa có người tạo (hoặc đơn do hệ thống đồng bộ từ Website/Haravan) chỉ ADMIN nhìn thấy.
+- Nhân viên bị thu hồi quyền tạo đơn vẫn xem/quản lý được các đơn mình đã tạo trước đó nhưng không tạo thêm đơn mới được.
+- Tài khoản nhân viên mới luôn bị bắt đổi mật khẩu ở lần đăng nhập đầu tiên (áp dụng cả khi admin tự nhập mật khẩu ban đầu).
+
+## 8. Cấu trúc mã nguồn chính
 
 | File | Vai trò |
 |---|---|
@@ -102,6 +115,8 @@ Script sẽ:
 | `src/app/api/auth/change-password/route.ts` | `POST` đổi mật khẩu |
 | `src/lib/config-gate.ts` | Kiểm tra mật khẩu cấu hình, ký/kiểm tra token, cấp/thu hồi phiên mở khóa 3 chức năng Website, Haravan & Google Sheet |
 | `src/components/ConfigGateModal.tsx` | Hộp thoại nhập mật khẩu trước khi mở Liên kết Website / Liên kết Haravan / Cài đặt Google Sheet |
+| `src/components/UserManagementModal.tsx` | Hộp thoại quản lý tài khoản nhân viên: tạo tài khoản, cấp/thu hồi quyền tạo đơn, cấp lại mật khẩu tạm |
+| `src/app/api/users/route.ts`, `src/app/api/users/[id]/route.ts` | API danh sách/tạo/cập nhật tài khoản nhân viên (chỉ ADMIN) |
 | `src/app/api/settings/unlock/route.ts` | `POST` mở khóa, `GET` kiểm tra trạng thái, `DELETE` khóa lại |
 | `src/lib/website-orders.ts` | Kết nối website `boisaffron.vn/@admin` (đăng nhập, đọc danh sách/chi tiết đơn, ánh xạ, đồng bộ định kỳ) — xem `HUONG_DAN_LIEN_KET_WEBSITE.md` |
 | `src/app/api/website/route.ts` | `GET` trạng thái cấu hình; `POST` lưu cấu hình / kiểm tra kết nối / đồng bộ ngay (đều yêu cầu đăng nhập + mở khóa cấu hình) |
@@ -110,7 +125,7 @@ Script sẽ:
 | `scripts/reset-admin.ts` | Lệnh `npm run auth:reset-admin` cấp lại mật khẩu tự sinh |
 | `prisma/schema.prisma` | Model `User`, `Session` |
 
-## 8. Kiểm tra nhanh (dành cho quản trị)
+## 9. Kiểm tra nhanh (dành cho quản trị)
 
 ```bash
 # 1. Chưa đăng nhập: API phải trả 401

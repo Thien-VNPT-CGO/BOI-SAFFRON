@@ -6,12 +6,12 @@ Web app quản lý đơn hàng Tết tập trung cho thương hiệu **Bối Saf
 
 - **Dashboard điều hành**: đơn giao hôm nay/ngày mai, cảnh báo quá hạn/chưa cọc, tổng tiền cần thu COD & công nợ, báo cáo doanh thu.
 - **2 bảng quản lý tách biệt**: Khách lẻ (`Khach_Le`) & Doanh nghiệp (`Doanh_Nghiep`), bộ lọc đa chiều, cập nhật nhanh trạng thái/giao hàng/ghi chú ngay trên bảng, phân trang, tìm kiếm.
-- **Đăng nhập & phân quyền**: cookie phiên HttpOnly, phân quyền ADMIN / SALE / ACCOUNTANT; bắt đổi mật khẩu lần đầu.
+- **Đăng nhập & phân quyền**: cookie phiên HttpOnly, vai trò ADMIN / nhân viên (tương thích SALE / ACCOUNTANT); admin tạo tài khoản nhân viên, cấp/thu hồi quyền tạo đơn hàng và cấp lại mật khẩu tạm; nhân viên chỉ thấy và quản lý các đơn do chính mình tạo; bắt đổi mật khẩu lần đầu.
 - **Liên kết Website boisaffron.vn**: tự động đăng nhập trang quản trị `/@admin`, đồng bộ đơn mới & cập nhật trạng thái theo chu kỳ (polling 30–600 giây), ánh xạ trạng thái đơn/thanh toán, lưu log `FROM_WEBSITE`.
 - **Liên kết Haravan**: webhook `orders/create|updated|paid|fulfilled` + đồng bộ đơn thủ công.
 - **Google Sheets**: tự động đẩy/upsert đơn sang 2 tab `Khach_Le` / `Doanh_Nghiep` (Service Account), cấu hình Sheet ID & khóa ngay trong app.
 - **File logo PDF theo từng đơn hàng**: tải lên / thay thế / xóa file logo PDF (tối đa 10 MB) ngay trên bảng đơn hàng hoặc khi tạo đơn mới; file lưu tại `uploads/logos` trên máy chủ và link file tự động đồng bộ vào cột `File Logo (PDF)` trên Google Sheet.
-- **Cổng mật khẩu bảo vệ cấu hình**: 3 chức năng Liên kết Website, Liên kết Haravan, Cài đặt Google Sheet đều yêu cầu nhập mật khẩu cấu hình (`CONFIG_GATE_PASSWORD`, mặc định `Master@2027`).
+- **Cổng mật khẩu bảo vệ cấu hình**: 3 chức năng Liên kết Website, Liên kết Haravan, Cài đặt Google Sheet (chỉ ADMIN) đều yêu cầu nhập mật khẩu cấu hình (`CONFIG_GATE_PASSWORD`, mặc định `Master@2027`).
 - **AI Quick-Parse**: bóc tách text/ảnh chụp đơn Facebook/Zalo & hợp đồng B2B (Gemini API).
 
 ## Công nghệ
@@ -35,6 +35,7 @@ npm run dev                       # http://localhost:3000
 > File mẫu đầy đủ `deploy/env.example` nằm ở nhánh `vps` (cùng bộ file triển khai VPS).
 
 Tạo/đặt lại mật khẩu admin: `npm run auth:reset-admin` (mật khẩu mới hiển thị trên terminal và trang `/login` cho tới khi đổi).
+Quản trị viên tạo tài khoản nhân viên và cấp quyền tạo đơn hàng ngay trong ứng dụng tại nút **Quản lý tài khoản** ở header.
 
 ## Biến môi trường & dữ liệu nhạy cảm
 

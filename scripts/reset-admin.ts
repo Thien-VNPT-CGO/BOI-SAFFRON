@@ -32,6 +32,7 @@ async function main() {
         passwordUpdatedAt: null,
         displayName: existing.displayName || "Quản trị viên",
         role: "ADMIN",
+        canCreateOrders: true,
       },
     });
     await prisma.session.updateMany({
@@ -44,6 +45,7 @@ async function main() {
         username: DEFAULT_ADMIN_USERNAME,
         displayName: "Quản trị viên",
         role: "ADMIN",
+        canCreateOrders: true,
         passwordHash,
         mustChangePassword: true,
       },

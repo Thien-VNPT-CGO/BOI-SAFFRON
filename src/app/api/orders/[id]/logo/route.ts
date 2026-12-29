@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireApiUser, unauthorizedResponse } from "@/lib/auth";
+import {
+  canUserManageOrder,
+  forbiddenResponse,
+  requireApiUser,
+  unauthorizedResponse,
+} from "@/lib/auth";
 import { syncOrderToGoogleSheet } from "@/lib/google-sheets";
 import { getRequestBaseUrl } from "@/lib/app-url";
 import { formatFileSize } from "@/lib/constants";
@@ -57,7 +62,13 @@ export async function GET(req: NextRequest, context: RouteContext) {
 
   try {
     const order = await prisma.order.findUnique({ where: { id } });
-    if (!order || !order.logoFileName) {
+    if (!order) {
+      return NextResponse.json({ error: "Không tìm thấy đơn hàng" }, { status: 404 });
+    }
+    if (!canUserManageOrder(auth.user, order)) {
+      return forbiddenResponse("Bạn chỉ có thể xem file của các đơn hàng do chính bạn tạo.");
+    }
+    if (!order.logoFileName) {
       return NextResponse.json({ error: "Đơn hàng chưa có file logo PDF" }, { status: 404 });
     }
 
@@ -101,6 +112,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const existing = await prisma.order.findUnique({ where: { id } });
     if (!existing) {
       return NextResponse.json({ error: "Không tìm thấy đơn hàng" }, { status: 404 });
+    }
+    if (!canUserManageOrder(auth.user, existing)) {
+      return forbiddenResponse("Bạn chỉ có thể tải lên file cho các đơn hàng do chính bạn tạo.");
     }
 
     let form: FormData;
@@ -189,6 +203,9 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
     const existing = await prisma.order.findUnique({ where: { id } });
     if (!existing) {
       return NextResponse.json({ error: "Không tìm thấy đơn hàng" }, { status: 404 });
+    }
+    if (!canUserManageOrder(auth.user, existing)) {
+      return forbiddenResponse("Bạn chỉ có thể xóa file của các đơn hàng do chính bạn tạo.");
     }
 
     await deleteLogoPdf(existing.id).catch((err) => {

@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireApiUser, unauthorizedResponse } from "@/lib/auth";
+import { requireAdminApi } from "@/lib/auth";
 import { requireConfigGateUnlocked } from "@/lib/config-gate";
 
 export async function GET() {
   try {
-    const auth = await requireApiUser();
-    if (!auth) return unauthorizedResponse();
+    const guard = await requireAdminApi();
+    if (!guard.ok) return guard.response;
     const locked = await requireConfigGateUnlocked();
     if (locked) return locked;
 

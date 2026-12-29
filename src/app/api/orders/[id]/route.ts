@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { removeOrderFromGoogleSheet, syncOrderToGoogleSheet } from "@/lib/google-sheets";
-import { requireApiUser, unauthorizedResponse } from "@/lib/auth";
+import {
+  canUserManageOrder,
+  forbiddenResponse,
+  requireApiUser,
+  unauthorizedResponse,
+} from "@/lib/auth";
 import { getRequestBaseUrl } from "@/lib/app-url";
 import { deleteLogoPdf } from "@/lib/logo-files";
 
@@ -19,6 +24,9 @@ export async function PATCH(
     const existing = await prisma.order.findUnique({ where: { id } });
     if (!existing) {
       return NextResponse.json({ error: "Không tìm thấy đơn hàng" }, { status: 404 });
+    }
+    if (!canUserManageOrder(auth.user, existing)) {
+      return forbiddenResponse("Bạn chỉ có thể quản lý các đơn hàng do chính bạn tạo.");
     }
 
     const totalAmount =
@@ -121,6 +129,9 @@ export async function DELETE(
     const existing = await prisma.order.findUnique({ where: { id } });
     if (!existing) {
       return NextResponse.json({ error: "Không tìm thấy đơn hàng" }, { status: 404 });
+    }
+    if (!canUserManageOrder(auth.user, existing)) {
+      return forbiddenResponse("Bạn chỉ có thể quản lý các đơn hàng do chính bạn tạo.");
     }
     await prisma.order.delete({ where: { id } });
 

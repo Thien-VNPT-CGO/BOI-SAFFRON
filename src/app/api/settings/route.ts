@@ -6,13 +6,13 @@ import {
   isConfigReady,
 } from "@/lib/google-sheets";
 import { getHaravanConfig, normalizeHaravanShopDomain } from "@/lib/haravan";
-import { requireApiUser, unauthorizedResponse } from "@/lib/auth";
+import { requireAdminApi } from "@/lib/auth";
 import { requireConfigGateUnlocked } from "@/lib/config-gate";
 
 export async function GET() {
   try {
-    const auth = await requireApiUser();
-    if (!auth) return unauthorizedResponse();
+    const guard = await requireAdminApi();
+    if (!guard.ok) return guard.response;
     const locked = await requireConfigGateUnlocked();
     if (locked) return locked;
 
@@ -46,8 +46,8 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await requireApiUser();
-    if (!auth) return unauthorizedResponse();
+    const guard = await requireAdminApi();
+    if (!guard.ok) return guard.response;
     const locked = await requireConfigGateUnlocked();
     if (locked) return locked;
 

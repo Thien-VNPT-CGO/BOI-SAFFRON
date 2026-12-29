@@ -27,6 +27,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   StickyNote,
   Store,
@@ -43,6 +44,7 @@ import WebsiteConnectModal from "@/components/WebsiteConnectModal";
 import ChangePasswordModal from "@/components/ChangePasswordModal";
 import ConfigGateModal, { type ConfigGateFeature } from "@/components/ConfigGateModal";
 import RevenueReport from "@/components/RevenueReport";
+import UserManagementModal from "@/components/UserManagementModal";
 import type { SafeUser } from "@/lib/auth";
 import {
   BRAND_NAME,
@@ -71,6 +73,9 @@ export interface SerializedOrder {
   customerType: CustomerType;
   source: OrderSource;
   salesRep: string | null;
+  createdById: string | null;
+  createdByUsername: string | null;
+  createdByName: string | null;
   deliveryDate: string | null;
   deliveryNote: string | null;
   paymentStatus: PaymentStatus;
@@ -153,9 +158,13 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showHaravanModal, setShowHaravanModal] = useState(false);
   const [showWebsiteModal, setShowWebsiteModal] = useState(false);
+  const [showUsersModal, setShowUsersModal] = useState(false);
   // Chức năng cấu hình đang chờ người dùng nhập mật khẩu (null = không hiện hộp thoại khóa)
   const [configGateFeature, setConfigGateFeature] = useState<ConfigGateFeature | null>(null);
   const [syncingOneId, setSyncingOneId] = useState<string | null>(null);
+
+  const isAdmin = user.role.toUpperCase() === "ADMIN";
+  const canCreateOrders = isAdmin || user.canCreateOrders;
 
   const refreshOrders = useCallback(async (options?: { manual?: boolean }) => {
     if (refreshLock.current) return;
@@ -568,8 +577,18 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
           depositAmount: Number(formData.depositAmount) || 0,
         }),
       });
-      if (!res.ok) throw new Error("Tạo đơn thất bại");
-      const { order } = await res.json();
+      if (res.status === 401) {
+        window.location.assign("/login");
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        order?: SerializedOrder;
+        error?: string;
+      };
+      if (!res.ok || !data.order) {
+        throw new Error(data.error || "Không thể tạo đơn hàng mới.");
+      }
+      const order = data.order;
 
       // Nếu người dùng có chọn file logo PDF kèm theo → tải lên ngay sau khi tạo đơn
       let finalOrder: SerializedOrder = order;
@@ -609,7 +628,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
         notes: "",
       });
     } catch (err) {
-      alert("Lỗi khi tạo đơn hàng mới.");
+      alert(err instanceof Error ? err.message : "Lỗi khi tạo đơn hàng mới.");
       console.error(err);
     } finally {
       setCreating(false);
@@ -651,35 +670,52 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => requestConfigAccess("website")}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 cursor-pointer"
-            >
-              <Globe className="h-4 w-4" />
-              <span>Liên kết Website</span>
-            </button>
-            <button
-              onClick={() => requestConfigAccess("haravan")}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-700 transition hover:bg-sky-100 cursor-pointer"
-            >
-              <Link2 className="h-4 w-4" />
-              <span>Liên kết Haravan</span>
-            </button>
-            <button
-              onClick={() => requestConfigAccess("sheets")}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 cursor-pointer"
-            >
-              <FileSpreadsheet className="h-4 w-4" />
-              <span>Cài đặt Google Sheet</span>
-              <Settings className="h-3.5 w-3.5" />
-            </button>
-            <button
-              onClick={() => setShowCreateModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-rose-700 cursor-pointer"
-            >
-              <Plus className="h-4 w-4" />
-              Tạo đơn mới
-            </button>
+            {isAdmin && (
+              <>
+                <button
+                  onClick={() => requestConfigAccess("website")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 cursor-pointer"
+                >
+                  <Globe className="h-4 w-4" />
+                  <span>Liên kết Website</span>
+                </button>
+                <button
+                  onClick={() => requestConfigAccess("haravan")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-700 transition hover:bg-sky-100 cursor-pointer"
+                >
+                  <Link2 className="h-4 w-4" />
+                  <span>Liên kết Haravan</span>
+                </button>
+                <button
+                  onClick={() => requestConfigAccess("sheets")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 cursor-pointer"
+                >
+                  <FileSpreadsheet className="h-4 w-4" />
+                  <span>Cài đặt Google Sheet</span>
+                  <Settings className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowUsersModal(true)}
+                title="Quản lý tài khoản nhân viên & cấp quyền tạo đơn"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 cursor-pointer"
+              >
+                <Users className="h-4 w-4" />
+                <span>Quản lý tài khoản</span>
+              </button>
+            )}
+            {canCreateOrders && (
+              <button
+                onClick={() => setShowCreateModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-rose-700 cursor-pointer"
+              >
+                <Plus className="h-4 w-4" />
+                Tạo đơn mới
+              </button>
+            )}
 
             {/* Tài khoản đang đăng nhập */}
             <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
@@ -770,6 +806,22 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
           </div>
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 text-[11px] text-slate-500">
+            {isAdmin ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 font-semibold text-amber-800">
+                <ShieldCheck className="h-3 w-3" />
+                Quản trị viên · Toàn bộ đơn hàng
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 font-semibold text-rose-700">
+                <Users className="h-3 w-3" />
+                Nhân viên · Đơn của tôi
+                {!canCreateOrders && (
+                  <span className="ml-0.5 rounded bg-slate-200/80 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-slate-600">
+                    Chưa được tạo đơn
+                  </span>
+                )}
+              </span>
+            )}
             <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
               <span className="relative flex h-2 w-2">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-70" />
@@ -1058,6 +1110,21 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
                           </span>
                           {order.salesRep && (
                             <div className="mt-1 text-xs text-slate-500">Sale: {order.salesRep}</div>
+                          )}
+                          {(order.createdByName || order.createdByUsername) && (
+                            <div
+                              className="mt-0.5 text-[11px] text-slate-400"
+                              title={
+                                order.createdByUsername
+                                  ? `Tài khoản tạo đơn: ${order.createdByUsername}`
+                                  : undefined
+                              }
+                            >
+                              Tạo bởi:{" "}
+                              <span className="font-medium text-slate-500">
+                                {order.createdByName || order.createdByUsername}
+                              </span>
+                            </div>
                           )}
                         </td>
 
@@ -1391,37 +1458,48 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
         onChanged={(updatedUser) => setUser(updatedUser)}
       />
 
-      {/* Hộp thoại nhập mật khẩu bảo vệ 3 chức năng cấu hình */}
-      <ConfigGateModal
-        open={configGateFeature !== null}
-        feature={configGateFeature}
-        onClose={() => setConfigGateFeature(null)}
-        onUnlocked={handleConfigUnlocked}
-      />
+      {isAdmin && (
+        <>
+          {/* Hộp thoại nhập mật khẩu bảo vệ 3 chức năng cấu hình */}
+          <ConfigGateModal
+            open={configGateFeature !== null}
+            feature={configGateFeature}
+            onClose={() => setConfigGateFeature(null)}
+            onUnlocked={handleConfigUnlocked}
+          />
 
-      {/* Website boisaffron.vn Connect Modal */}
-      <WebsiteConnectModal
-        open={showWebsiteModal}
-        onClose={() => closeConfigModal("website")}
-        onOrdersUpdated={refreshOrders}
-      />
+          {/* Website boisaffron.vn Connect Modal */}
+          <WebsiteConnectModal
+            open={showWebsiteModal}
+            onClose={() => closeConfigModal("website")}
+            onOrdersUpdated={refreshOrders}
+          />
 
-      {/* Haravan Connect Modal */}
-      <HaravanConnectModal
-        open={showHaravanModal}
-        onClose={() => closeConfigModal("haravan")}
-        onOrdersUpdated={refreshOrders}
-      />
+          {/* Haravan Connect Modal */}
+          <HaravanConnectModal
+            open={showHaravanModal}
+            onClose={() => closeConfigModal("haravan")}
+            onOrdersUpdated={refreshOrders}
+          />
 
-      {/* Google Sheets Settings Modal */}
-      <SheetSettingsModal
-        open={showSettingsModal}
-        onClose={() => closeConfigModal("sheets")}
-        onSynced={refreshOrders}
-      />
+          {/* Google Sheets Settings Modal */}
+          <SheetSettingsModal
+            open={showSettingsModal}
+            onClose={() => closeConfigModal("sheets")}
+            onSynced={refreshOrders}
+          />
+
+          {/* Quản lý tài khoản nhân viên & cấp quyền tạo đơn hàng */}
+          <UserManagementModal
+            open={showUsersModal}
+            currentUser={user}
+            onClose={() => setShowUsersModal(false)}
+          />
+        </>
+      )}
 
       {/* Create Order Modal */}
-      {showCreateModal && (
+      {showCreateModal && canCreateOrders && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">

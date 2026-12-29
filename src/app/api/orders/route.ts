@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { syncOrderToGoogleSheet } from "@/lib/google-sheets";
-import { requireApiUser, unauthorizedResponse } from "@/lib/auth";
+import {
+  canUserCreateOrders,
+  forbiddenResponse,
+  isAdminUser,
+  requireApiUser,
+  unauthorizedResponse,
+} from "@/lib/auth";
 import { maybeRunWebsiteAutoSync } from "@/lib/website-orders";
 import { getRequestBaseUrl } from "@/lib/app-url";
 
@@ -18,6 +24,8 @@ export async function GET(req: NextRequest) {
     const q = searchParams.get("q")?.trim();
 
     const where: Record<string, unknown> = {};
+    // Nhân viên chỉ thấy/quản lý các đơn do chính mình tạo; ADMIN thấy toàn bộ.
+    if (!isAdminUser(auth.user)) where.createdById = auth.user.id;
     if (customerType && customerType !== "ALL") where.customerType = customerType;
     if (source && source !== "ALL") where.source = source;
     if (paymentStatus && paymentStatus !== "ALL") where.paymentStatus = paymentStatus;
@@ -58,6 +66,11 @@ export async function POST(req: NextRequest) {
   try {
     const auth = await requireApiUser();
     if (!auth) return unauthorizedResponse();
+    if (!canUserCreateOrders(auth.user)) {
+      return forbiddenResponse(
+        "Tài khoản của bạn chưa được cấp quyền tạo đơn hàng. Vui lòng liên hệ quản trị viên."
+      );
+    }
 
     const body = await req.json();
     const customerType = body.customerType === "CORPORATE" ? "CORPORATE" : "RETAIL";
@@ -88,6 +101,9 @@ export async function POST(req: NextRequest) {
         customerType,
         source: body.source || (customerType === "CORPORATE" ? "ZALO_B2B" : "FACEBOOK"),
         salesRep: body.salesRep?.trim() || null,
+        createdById: auth.user.id,
+        createdByUsername: auth.user.username,
+        createdByName: auth.user.displayName || auth.user.username,
         deliveryDate: body.deliveryDate ? new Date(body.deliveryDate) : null,
         paymentDueDate: body.paymentDueDate ? new Date(body.paymentDueDate) : null,
         deliveryNote: body.deliveryNote?.trim() || null,

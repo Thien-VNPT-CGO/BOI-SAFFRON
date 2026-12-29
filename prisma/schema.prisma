@@ -8,60 +8,66 @@ datasource db {
 }
 
 model Order {
-  id              String     @id @default(cuid())
-  orderCode       String     @unique
-  customerType    String     @default("RETAIL") // RETAIL | CORPORATE
-  source          String     @default("FACEBOOK") // WEBSITE | HARAVAN_SALE | FACEBOOK | ZALO_B2B | OTHER
-  externalId      String?    @unique
-  salesRep        String?
+  id           String  @id @default(cuid())
+  orderCode    String  @unique
+  customerType String  @default("RETAIL") // RETAIL | CORPORATE
+  source       String  @default("FACEBOOK") // WEBSITE | HARAVAN_SALE | FACEBOOK | ZALO_B2B | OTHER
+  externalId   String? @unique
+  salesRep     String?
+
+  // Người tạo đơn hàng (để nhân viên chỉ quản lý các đơn do chính mình tạo)
+  createdById       String?
+  createdByUsername String?
+  createdByName     String?
 
   // 3 trụ cột quan trọng nhất của đơn hàng
-  deliveryDate    DateTime?
-  deliveryNote    String?
-  paymentStatus   String     @default("UNPAID") // UNPAID | DEPOSITED | PAID_FULL | COD | DEBT
-  orderStatus     String     @default("NEW") // NEW | CONFIRMED | PACKING | SHIPPING | DELIVERED | CANCELLED
+  deliveryDate  DateTime?
+  deliveryNote  String?
+  paymentStatus String    @default("UNPAID") // UNPAID | DEPOSITED | PAID_FULL | COD | DEBT
+  orderStatus   String    @default("NEW") // NEW | CONFIRMED | PACKING | SHIPPING | DELIVERED | CANCELLED
 
   // Tài chính (VNĐ)
-  totalAmount     Int        @default(0)
-  depositAmount   Int        @default(0)
-  remainingAmount Int        @default(0)
+  totalAmount     Int @default(0)
+  depositAmount   Int @default(0)
+  remainingAmount Int @default(0)
 
   // Thông tin khách hàng & hàng hóa
-  customerName    String
-  phone           String
-  address         String?
-  itemsSummary    String
-  notes           String?
+  customerName String
+  phone        String
+  address      String?
+  itemsSummary String
+  notes        String?
 
   // Thông tin riêng cho đơn Doanh nghiệp (B2B)
-  companyName     String?
-  taxCode         String?
-  contractNumber  String?
-  contractUrl     String?
-  vatIssued       Boolean    @default(false)
-  paymentDueDate  DateTime?
+  companyName    String?
+  taxCode        String?
+  contractNumber String?
+  contractUrl    String?
+  vatIssued      Boolean   @default(false)
+  paymentDueDate DateTime?
 
   // File logo PDF đính kèm theo từng đơn hàng (lưu trên ổ đĩa, tên file gốc lưu ở đây)
-  logoFileName    String?
-  logoFileSize    Int?
-  logoUploadedAt  DateTime?
+  logoFileName   String?
+  logoFileSize   Int?
+  logoUploadedAt DateTime?
 
   // Đồng bộ Google Sheets
-  sheetName       String     @default("Khach_Le") // Khach_Le | Doanh_Nghiep
-  sheetRowIndex   Int?
-  syncStatus      String     @default("PENDING") // SYNCED | PENDING | FAILED
-  lastSyncedAt    DateTime?
+  sheetName     String    @default("Khach_Le") // Khach_Le | Doanh_Nghiep
+  sheetRowIndex Int?
+  syncStatus    String    @default("PENDING") // SYNCED | PENDING | FAILED
+  lastSyncedAt  DateTime?
 
-  createdAt       DateTime   @default(now())
-  updatedAt       DateTime   @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  logs            OrderLog[]
+  logs OrderLog[]
 
   @@index([customerType])
   @@index([deliveryDate])
   @@index([paymentStatus])
   @@index([orderStatus])
   @@index([source])
+  @@index([createdById])
 }
 
 model OrderLog {
@@ -78,8 +84,8 @@ model OrderLog {
 
 model SyncLog {
   id        String   @id @default(cuid())
-  direction String   // TO_SHEET | FROM_HARAVAN | FROM_EMAIL | FROM_SHEET | FROM_WEBSITE
-  status    String   // SUCCESS | FAILED
+  direction String // TO_SHEET | FROM_HARAVAN | FROM_EMAIL | FROM_SHEET | FROM_WEBSITE
+  status    String // SUCCESS | FAILED
   orderCode String?
   message   String
   createdAt DateTime @default(now())
@@ -96,7 +102,8 @@ model User {
   id                 String    @id @default(cuid())
   username           String    @unique
   displayName        String?
-  role               String    @default("ADMIN") // ADMIN | STAFF
+  role               String    @default("STAFF") // ADMIN | STAFF (SALE/ACCOUNTANT tương thích)
+  canCreateOrders    Boolean   @default(false) // Quyền tạo đơn hàng (ADMIN luôn có quyền)
   passwordHash       String
   mustChangePassword Boolean   @default(true)
   passwordUpdatedAt  DateTime?
@@ -104,7 +111,7 @@ model User {
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
-  sessions           Session[]
+  sessions Session[]
 }
 
 model Session {

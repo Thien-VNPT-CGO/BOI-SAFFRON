@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, isAdminUser } from "@/lib/auth";
 import OrdersDashboard, { SerializedOrder } from "@/components/OrdersDashboard";
 import { CustomerType, OrderSource, OrderStatus, PaymentStatus } from "@/lib/constants";
 
@@ -11,7 +11,9 @@ export default async function HomePage() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
 
+  // Nhân viên chỉ nhận danh sách đơn do chính mình tạo; ADMIN nhận toàn bộ đơn hàng.
   const rows = await prisma.order.findMany({
+    where: isAdminUser(user) ? undefined : { createdById: user.id },
     orderBy: [{ deliveryDate: "asc" }, { createdAt: "desc" }],
   });
 
@@ -21,6 +23,9 @@ export default async function HomePage() {
     customerType: o.customerType as CustomerType,
     source: o.source as OrderSource,
     salesRep: o.salesRep,
+    createdById: o.createdById,
+    createdByUsername: o.createdByUsername,
+    createdByName: o.createdByName,
     deliveryDate: o.deliveryDate ? o.deliveryDate.toISOString() : null,
     deliveryNote: o.deliveryNote,
     paymentStatus: o.paymentStatus as PaymentStatus,

@@ -4,7 +4,14 @@ import {
   syncOrderToGoogleSheet,
   testGoogleSheetsConnection,
 } from "@/lib/google-sheets";
-import { requireApiUser, unauthorizedResponse } from "@/lib/auth";
+import {
+  canUserManageOrder,
+  forbiddenResponse,
+  isAdminUser,
+  requireApiUser,
+  unauthorizedResponse,
+} from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
 import { requireConfigGateUnlocked } from "@/lib/config-gate";
 import { getRequestBaseUrl } from "@/lib/app-url";
 
@@ -17,8 +24,11 @@ export async function POST(req: NextRequest) {
     const action = body.action as string;
 
     // "sync_one" là nút đồng bộ nhanh 1 đơn ngay trên bảng đơn hàng (không thuộc cài đặt).
-    // Các thao tác còn lại trong "Cài đặt Google Sheet" đều yêu cầu đã nhập mật khẩu mở khóa.
+    // Các thao tác còn lại trong "Cài đặt Google Sheet" chỉ ADMIN và phải mở khóa cấu hình.
     if (action !== "sync_one") {
+      if (!isAdminUser(auth.user)) {
+        return forbiddenResponse("Chỉ quản trị viên mới có quyền đồng bộ hàng loạt Google Sheet.");
+      }
       const locked = await requireConfigGateUnlocked();
       if (locked) return locked;
     }
@@ -29,7 +39,18 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "sync_one" && body.orderId) {
-      const result = await syncOrderToGoogleSheet(String(body.orderId), {
+      const orderId = String(body.orderId);
+      const order = await prisma.order.findUnique({
+        where: { id: orderId },
+        select: { id: true, createdById: true },
+      });
+      if (!order) {
+        return NextResponse.json({ error: "Không tìm thấy đơn hàng" }, { status: 404 });
+      }
+      if (!canUserManageOrder(auth.user, order)) {
+        return forbiddenResponse("Bạn chỉ có thể đồng bộ các đơn hàng do chính bạn tạo.");
+      }
+      const result = await syncOrderToGoogleSheet(orderId, {
         baseUrl: getRequestBaseUrl(req),
       });
       return NextResponse.json(result, { status: result.synced ? 200 : 400 });

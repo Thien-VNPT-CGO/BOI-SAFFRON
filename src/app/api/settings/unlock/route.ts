@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireApiUser, unauthorizedResponse } from "@/lib/auth";
+import { requireAdminApi } from "@/lib/auth";
 import {
   activateConfigGate,
   clearConfigGateCookie,
@@ -18,8 +18,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** GET /api/settings/unlock — kiểm tra phiên mở khóa cấu hình còn hiệu lực không */
 export async function GET() {
   try {
-    const auth = await requireApiUser();
-    if (!auth) return unauthorizedResponse();
+    const guard = await requireAdminApi();
+    if (!guard.ok) return guard.response;
 
     return NextResponse.json({ unlocked: await isConfigGateUnlocked() });
   } catch (error) {
@@ -38,8 +38,8 @@ export async function GET() {
  */
 export async function POST(req: NextRequest) {
   try {
-    const auth = await requireApiUser();
-    if (!auth) return unauthorizedResponse();
+    const guard = await requireAdminApi();
+    if (!guard.ok) return guard.response;
 
     let body: { password?: unknown } = {};
     try {
@@ -84,8 +84,8 @@ export async function POST(req: NextRequest) {
 /** DELETE /api/settings/unlock — khóa lại ngay (xóa cookie mở khóa) */
 export async function DELETE() {
   try {
-    const auth = await requireApiUser();
-    if (!auth) return unauthorizedResponse();
+    const guard = await requireAdminApi();
+    if (!guard.ok) return guard.response;
 
     // Thu hồi ngay trên server để cookie cũ (nếu bị sao chép) cũng không dùng lại được
     await deactivateConfigGate();

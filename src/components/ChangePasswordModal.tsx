@@ -143,6 +143,7 @@ export default function ChangePasswordModal({
           username,
           displayName: null,
           role: "ADMIN",
+          canCreateOrders: true,
           mustChangePassword: false,
           lastLoginAt: null,
           passwordUpdatedAt: null,

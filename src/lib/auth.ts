@@ -30,6 +30,8 @@ export interface SafeUser {
   username: string;
   displayName: string | null;
   role: string;
+  /** Quyền tạo đơn hàng hiệu lực (ADMIN luôn có quyền) */
+  canCreateOrders: boolean;
   mustChangePassword: boolean;
   lastLoginAt: string | null;
   passwordUpdatedAt: string | null;
@@ -46,19 +48,41 @@ export function toSafeUser(user: {
   username: string;
   displayName: string | null;
   role: string;
+  canCreateOrders?: boolean;
   mustChangePassword: boolean;
   lastLoginAt: Date | null;
   passwordUpdatedAt: Date | null;
 }): SafeUser {
+  const isAdmin = isAdminUser(user);
   return {
     id: user.id,
     username: user.username,
     displayName: user.displayName,
     role: user.role,
+    canCreateOrders: isAdmin || Boolean(user.canCreateOrders),
     mustChangePassword: user.mustChangePassword,
     lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
     passwordUpdatedAt: user.passwordUpdatedAt ? user.passwordUpdatedAt.toISOString() : null,
   };
+}
+
+/** Tài khoản quản trị (ADMIN) được xem/quản lý toàn bộ đơn hàng và tài khoản nhân viên. */
+export function isAdminUser(user: { role?: string | null }): boolean {
+  return String(user.role || "").toUpperCase() === "ADMIN";
+}
+
+/** Quyền tạo đơn hàng: ADMIN luôn được phép; nhân viên cần được admin cấp quyền. */
+export function canUserCreateOrders(user: { role?: string | null; canCreateOrders?: boolean | null }): boolean {
+  return isAdminUser(user) || Boolean(user.canCreateOrders);
+}
+
+/** Chỉ ADMIN hoặc chính người tạo đơn mới được xem/sửa/xóa đơn hàng đó. */
+export function canUserManageOrder(
+  user: { id: string; role?: string | null },
+  order: { createdById?: string | null }
+): boolean {
+  if (isAdminUser(user)) return true;
+  return Boolean(order.createdById && order.createdById === user.id);
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -96,6 +120,7 @@ export async function ensureDefaultAdmin(): Promise<{
         username: DEFAULT_ADMIN_USERNAME,
         displayName: DEFAULT_ADMIN_DISPLAY_NAME,
         role: "ADMIN",
+        canCreateOrders: true,
         passwordHash,
         mustChangePassword: true,
       },
@@ -229,6 +254,27 @@ export function unauthorizedResponse(): NextResponse {
     { error: "Chưa đăng nhập hoặc phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại." },
     { status: 401 }
   );
+}
+
+export function forbiddenResponse(
+  message = "Bạn không có quyền thực hiện thao tác này."
+): NextResponse {
+  return NextResponse.json({ error: message }, { status: 403 });
+}
+
+/** Dùng cho API chỉ dành riêng cho ADMIN (VD: quản lý tài khoản nhân viên). */
+export async function requireAdminApi(): Promise<
+  { ok: true; auth: AuthContext } | { ok: false; response: NextResponse }
+> {
+  const auth = await requireApiUser();
+  if (!auth) return { ok: false, response: unauthorizedResponse() };
+  if (!isAdminUser(auth.user)) {
+    return {
+      ok: false,
+      response: forbiddenResponse("Chỉ quản trị viên mới có quyền thực hiện chức năng này."),
+    };
+  }
+  return { ok: true, auth };
 }
 
 /** Thu hồi 1 phiên theo token gốc (dùng khi đăng xuất) */
