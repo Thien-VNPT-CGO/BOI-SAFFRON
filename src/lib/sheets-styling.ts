@@ -444,7 +444,10 @@ export function buildTabStyleRequests(
         booleanRule: {
           condition: {
             type: "CUSTOM_FORMULA",
-            values: [{ userEnteredValue: `=LEFT($${logoL}${DATA_START_ROW},4)="http"` }],
+            // Bảng tính đang để locale vi_VN (dấu phẩy là dấu thập phân) nên tham số
+            // hàm phải ngăn bằng dấu chấm phẩy ";", nếu dùng "," API sẽ báo
+            // Invalid ConditionValue.userEnteredValue cho CUSTOM_FORMULA.
+            values: [{ userEnteredValue: `=LEFT($${logoL}${DATA_START_ROW};4)="http"` }],
           },
           format: {
             textFormat: { foregroundColor: hexToRgb("#1D4ED8"), bold: true },
