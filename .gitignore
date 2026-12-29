@@ -25,6 +25,9 @@ prisma/backup*/
 *.sqlite3
 *.db.backup*
 
+# File người dùng tải lên (file logo PDF theo đơn hàng) — dữ liệu thật, KHÔNG commit
+uploads/
+
 # Logs
 *.log
 npm-debug.log*

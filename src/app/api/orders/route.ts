@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { syncOrderToGoogleSheet } from "@/lib/google-sheets";
 import { requireApiUser, unauthorizedResponse } from "@/lib/auth";
 import { maybeRunWebsiteAutoSync } from "@/lib/website-orders";
+import { getRequestBaseUrl } from "@/lib/app-url";
 
 export async function GET(req: NextRequest) {
   try {
@@ -31,6 +32,7 @@ export async function GET(req: NextRequest) {
         { itemsSummary: { contains: q } },
         { notes: { contains: q } },
         { deliveryNote: { contains: q } },
+        { logoFileName: { contains: q } },
       ];
     }
 
@@ -116,7 +118,7 @@ export async function POST(req: NextRequest) {
     });
 
     // Tự động đồng bộ sang Google Sheet nếu đã cấu hình
-    await syncOrderToGoogleSheet(order.id);
+    await syncOrderToGoogleSheet(order.id, { baseUrl: getRequestBaseUrl(req) });
     const freshOrder = await prisma.order.findUnique({ where: { id: order.id } });
 
     return NextResponse.json({ order: freshOrder ?? order }, { status: 201 });

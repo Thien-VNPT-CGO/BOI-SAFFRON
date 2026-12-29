@@ -41,6 +41,11 @@ model Order {
   vatIssued       Boolean    @default(false)
   paymentDueDate  DateTime?
 
+  // File logo PDF đính kèm theo từng đơn hàng (lưu trên ổ đĩa, tên file gốc lưu ở đây)
+  logoFileName    String?
+  logoFileSize    Int?
+  logoUploadedAt  DateTime?
+
   // Đồng bộ Google Sheets
   sheetName       String     @default("Khach_Le") // Khach_Le | Doanh_Nghiep
   sheetRowIndex   Int?

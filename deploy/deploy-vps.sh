@@ -38,7 +38,7 @@ write_state() {
 
 cd "$APP_DIR"
 
-echo "[1/6] Kiểm tra cấu hình & dữ liệu thật..."
+echo "[1/7] Kiểm tra cấu hình & dữ liệu thật..."
 if [ ! -f .env ]; then
   echo "LỖI: thiếu $APP_DIR/.env (chứa DATABASE_URL, CONFIG_GATE_PASSWORD...)." >&2
   exit 1
@@ -48,17 +48,23 @@ if [ ! -f prisma/dev.db ]; then
   exit 1
 fi
 
-echo "[2/6] Cập nhật mã nguồn từ nhánh $BRANCH..."
+echo "[2/7] Cập nhật mã nguồn từ nhánh $BRANCH..."
 git fetch --prune origin "$BRANCH"
 git checkout "$BRANCH"
 git reset --hard "origin/$BRANCH"
 echo "Commit: $(git log --oneline -1)"
 
-echo "[3/6] Cài dependencies (npm ci)..."
+echo "[3/7] Cài dependencies (npm ci)..."
 npm ci --no-audit --no-fund
 
-echo "[4/6] Generate Prisma Client..."
+echo "[4/7] Generate Prisma Client..."
 npx prisma generate
+
+# Bổ sung cột mới (VD: logoFileName, logoFileSize, logoUploadedAt) vào SQLite thật.
+# prisma db push chỉ đồng bộ schema và giữ nguyên dữ liệu hiện có; nếu gặp thay đổi
+# có thể gây mất dữ liệu thì Prisma sẽ dừng và báo lỗi thay vì tự xóa.
+echo "[5/7] Cập nhật cấu trúc CSDL (prisma db push)..."
+npx prisma db push --skip-generate
 
 # Sao lưu bản build hiện tại để khôi phục nếu bước sau lỗi.
 rm -rf "$BACKUP_DIR"
@@ -76,7 +82,7 @@ restore_previous_build() {
   fi
 }
 
-echo "[5/6] Build Next.js..."
+echo "[6/7] Build Next.js..."
 systemctl stop "$SERVICE_NAME" 2>/dev/null || true
 # Bước lint + kiểm tra kiểu của Next.js cần hơn 2 GB heap trên VPS 3.8 GB RAM;
 # dùng 4096 MB (máy có sẵn 6 GB swap) để tránh lỗi "JavaScript heap out of memory".
@@ -88,7 +94,7 @@ if ! NODE_OPTIONS="--max-old-space-size=4096" npm run build; then
   exit 1
 fi
 
-echo "[6/6] Khởi động lại dịch vụ..."
+echo "[7/7] Khởi động lại dịch vụ..."
 systemctl start "$SERVICE_NAME"
 sleep 3
 if ! systemctl is-active --quiet "$SERVICE_NAME"; then

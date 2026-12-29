@@ -84,6 +84,18 @@ export function formatVND(amount: number): string {
   }).format(amount);
 }
 
+/** Dung lượng tối đa cho file logo PDF của mỗi đơn hàng (MB) */
+export const MAX_LOGO_PDF_MB = 10;
+
+/** Định dạng dung lượng file cho dễ đọc (VD: 512 KB, 1.8 MB) */
+export function formatFileSize(bytes: number | null | undefined): string {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1).replace(".", ",")} MB`;
+}
+
 export function formatDateVN(date: Date | string | null | undefined): string {
   if (!date) return "Chưa chốt ngày";
   const d = typeof date === "string" ? new Date(date) : date;

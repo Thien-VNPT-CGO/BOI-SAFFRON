@@ -158,7 +158,7 @@ Ghi nhớ 2 thông tin:
 
 ### 5.2. Thẻ KPI tự động (dòng 3–4)
 
-**Tab `Khach_Le` (16 cột A→P, 4 thẻ KPI):**
+**Tab `Khach_Le` (17 cột A→Q, 4 thẻ KPI):**
 
 | Thẻ | Ô hiển thị | Công thức |
 |---|---|---|
@@ -167,7 +167,7 @@ Ghi nhớ 2 thông tin:
 | ĐÃ THU / ĐÃ CỌC (VNĐ) | I3:I4 (gộp I–L) | `=SUM(M6:M)` |
 | CÒN PHẢI THU (VNĐ) | M3:M4 (gộp M–P) | `=SUM(N6:N)` |
 
-**Tab `Doanh_Nghiep` (20 cột A→T, 5 thẻ KPI):**
+**Tab `Doanh_Nghiep` (21 cột A→U, 5 thẻ KPI):**
 
 | Thẻ | Ô hiển thị | Công thức |
 |---|---|---|
@@ -199,6 +199,7 @@ Ghi nhớ 2 thông tin:
 | N | Còn phải thu (VNĐ) | Số `#,##0` |
 | O | Lưu ý giao hàng | Text |
 | P | Ghi chú | Text (chống chèn công thức) |
+| Q | File Logo (PDF) | Link mở file logo PDF của đơn hàng (tô xanh, gạch chân) |
 
 ### 5.4. Danh sách cột — Tab `Doanh_Nghiep` (B2B)
 
@@ -224,6 +225,9 @@ Ghi nhớ 2 thông tin:
 | R | Đã cọc / Đã thu (VNĐ) | Số `#,##0` |
 | S | Còn phải thu (VNĐ) | Số `#,##0` |
 | T | Ghi chú | Text (gộp Lưu ý giao hàng + Ghi chú) |
+| U | File Logo (PDF) | Link mở file logo PDF của đơn hàng (tô xanh, gạch chân) |
+
+> **Cột `File Logo (PDF)`:** Khi tải lên / thay thế / xóa file logo PDF cho một đơn hàng trong app, link file (dạng `https://<tên-miền-app>/api/orders/<id>/logo?v=...`) được tự động ghi vào ô tương ứng ở cột cuối của tab chứa đơn đó. Bấm vào link trên Google Sheet để mở file PDF (cần đăng nhập app; nếu chưa đăng nhập, trình duyệt tự chuyển về trang đăng nhập rồi quay lại file). Với tab đã tạo từ trước, hệ thống tự bổ sung cột mới và dựng lại định dạng khi đồng bộ (bấm **Test kết nối & Tạo 2 Tab** hoặc **Đồng bộ tất cả** để cập nhật toàn bộ các dòng cũ).
 
 ---
 
@@ -242,6 +246,7 @@ Ghi nhớ 2 thông tin:
 | 7 | **Kéo đơn từ Haravan** | Nút trong modal Haravan → `POST /api/haravan/sync` (`pull`, cần đăng nhập) → quét đơn mới nhất, nhận diện thương hiệu theo 3 dấu hiệu → upsert + sync | Thêm/cập nhật các đơn Bối Saffron trên Sheet |
 | 8 | **Đồng bộ tất cả / đơn còn thiếu** | `POST /api/sync/sheets` với `sync_all` / `sync_pending` | Gom lô 100 dòng/lần (batch) để tiết kiệm quota |
 | 9 | **Kiểm tra kết nối** | `POST /api/sync/sheets` với `{ action: "test" }` | Tạo 2 tab nếu chưa có + **dựng lại toàn bộ giao diện chuẩn** (tự phục hồi định dạng) |
+| 10 | **Tải lên / thay thế / xóa file logo PDF** của 1 đơn | `POST` / `DELETE /api/orders/[id]/logo` → lưu file trên máy chủ → `syncOrderToGoogleSheet()` | Cập nhật ô **File Logo (PDF)** ở đúng dòng của đơn trên Sheet (link file hoặc để trống nếu đã xóa) |
 
 ### 6.2. Quy tắc tìm & cập nhật dòng (chống trùng)
 

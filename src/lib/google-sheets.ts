@@ -16,6 +16,7 @@ import {
   quoteTab,
 } from "@/lib/sheets-layout";
 import { buildHeaderValueData, buildNewSheetProperties, buildTabStyleRequests } from "@/lib/sheets-styling";
+import { getAppBaseUrl } from "@/lib/app-url";
 
 export {
   BRAND_NAME,
@@ -157,13 +158,14 @@ async function ensureTabLayout(
   forceRestyle: boolean
 ): Promise<void> {
   const tab = quoteTab(spec.tabName);
-  const lastCol = colLetter(spec.headers.length - 1);
   let rows: string[][] = [];
 
   if (!isNew) {
+    // Đọc 5 dòng đầu của toàn bộ cột đang có (range 1:5) để không lỗi "vượt quá giới hạn cột"
+    // khi tab cũ chưa được nới thêm cột mới (VD: cột "File Logo (PDF)").
     const res = await sheets.spreadsheets.values.get({
       spreadsheetId: cfg.sheetId,
-      range: `${tab}!A1:${lastCol}5`,
+      range: `${tab}!1:5`,
     });
     rows = (res.data.values as string[][]) || [];
   }
@@ -176,20 +178,24 @@ async function ensureTabLayout(
       // Chế độ "Test kết nối" / "Đồng bộ tất cả": ghi lại banner + KPI + tiêu đề cột và
       // dựng lại toàn bộ định dạng (màu, gộp ô, độ rộng, ngày dd/mm/yyyy, tiền #,##0,
       // banding, conditional formatting, bộ lọc) — tự phục hồi tab bị lỗi định dạng.
-      await writeHeaderValues(sheets, cfg, spec);
+      // LƯU Ý: dựng định dạng (nới grid đủ cột mới) TRƯỚC khi ghi tiêu đề, vì nếu tab cũ
+      // ít cột hơn (VD: 16 cột so với 17 cột mới) thì ghi vào cột mới sẽ lỗi vượt giới hạn cột.
       await applyTabStyles(sheets, cfg, sheetId, spec, existing);
+      await writeHeaderValues(sheets, cfg, spec);
       return;
     }
 
-    // Tab đã được hệ thống tạo trước đó → bổ sung tiêu đề cột nếu bị thiếu
-    const headerRow = rows[4] || [];
-    if (!headerRow[0]) {
-      await sheets.spreadsheets.values.update({
-        spreadsheetId: cfg.sheetId,
-        range: `${tab}!A5`,
-        valueInputOption: "USER_ENTERED",
-        requestBody: { values: [spec.headers] },
-      });
+    // Tab đã được hệ thống tạo trước đó → kiểm tra tiêu đề cột có khớp phiên bản mới nhất không.
+    // Nếu thiếu cột (VD: tab cũ chưa có cột "File Logo (PDF)") hoặc tiêu đề lệch → nới rộng
+    // grid + dựng lại định dạng chuẩn trước, rồi ghi lại banner + KPI + tiêu đề cột.
+    const headerRow = (rows[4] || []).map((c) => String(c || "").trim());
+    const headersMatch =
+      headerRow.length === spec.headers.length &&
+      spec.headers.every((h, i) => headerRow[i] === h);
+    if (!headersMatch) {
+      await applyTabStyles(sheets, cfg, sheetId, spec, existing);
+      await writeHeaderValues(sheets, cfg, spec);
+      return;
     }
 
     // Tự phục hồi tab bị tạo dở dang (đã có chữ banner nhưng chưa có banding/định dạng
@@ -510,7 +516,7 @@ async function upsertRowOnTab(
 
 export async function syncOrderToGoogleSheet(
   orderId: string,
-  opts?: { previousTab?: string; previousCustomerType?: string }
+  opts?: { previousTab?: string; previousCustomerType?: string; baseUrl?: string }
 ): Promise<{ synced: boolean; skipped?: boolean; error?: string; rowIndex?: number }> {
   const order = await prisma.order.findUnique({ where: { id: orderId } });
   if (!order) return { synced: false, error: "Không tìm thấy đơn hàng" };
@@ -523,7 +529,8 @@ export async function syncOrderToGoogleSheet(
   const isCorporate = order.customerType === "CORPORATE";
   const targetTab = isCorporate ? cfg.corporateSheetName : cfg.retailSheetName;
   const spec = buildTabSpec(isCorporate ? "CORPORATE" : "RETAIL", targetTab);
-  const rowValues = mapOrderToRow(order);
+  const logoBaseUrl = (opts?.baseUrl || "").trim().replace(/\/+$/, "") || getAppBaseUrl();
+  const rowValues = mapOrderToRow(order, { logoBaseUrl });
 
   // Tab cũ cần dọn nếu đơn vừa đổi phân loại Cá nhân ↔ Doanh nghiệp
   const previousTab =
@@ -633,7 +640,8 @@ async function bulkUpsertTab(
   sheets: sheets_v4.Sheets,
   cfg: GoogleSheetsConfig,
   spec: SheetTabSpec,
-  list: Order[]
+  list: Order[],
+  logoBaseUrl: string
 ): Promise<{ synced: number }> {
   const tab = quoteTab(spec.tabName);
   const lastCol = colLetter(spec.headers.length - 1);
@@ -653,7 +661,7 @@ async function bulkUpsertTab(
     if (existing) {
       updates.push({
         range: `${tab}!A${existing}:${lastCol}${existing}`,
-        values: [mapOrderToRow(order)],
+        values: [mapOrderToRow(order, { logoBaseUrl })],
       });
       rowIndexById.set(order.id, existing);
     } else {
@@ -688,7 +696,7 @@ async function bulkUpsertTab(
       spreadsheetId: cfg.sheetId,
       range: `${tab}!A${writeRow}:${lastCol}${endRow}`,
       valueInputOption: "USER_ENTERED",
-      requestBody: { values: chunk.map(mapOrderToRow) },
+      requestBody: { values: chunk.map((order) => mapOrderToRow(order, { logoBaseUrl })) },
     });
     chunk.forEach((order, idx) => rowIndexById.set(order.id, writeRow + idx));
     writeRow += chunk.length;
@@ -757,10 +765,11 @@ export async function syncAllOrdersToGoogleSheet(onlyPending = false): Promise<{
       },
     ];
 
+    const logoBaseUrl = getAppBaseUrl();
     for (const grp of groups) {
       if (grp.list.length === 0) continue;
       try {
-        const res = await bulkUpsertTab(sheets, cfg, grp.spec, grp.list);
+        const res = await bulkUpsertTab(sheets, cfg, grp.spec, grp.list, logoBaseUrl);
         synced += res.synced;
       } catch (err) {
         failed += grp.list.length;

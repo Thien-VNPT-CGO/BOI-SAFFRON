@@ -10,6 +10,7 @@ Web app quản lý đơn hàng Tết tập trung cho thương hiệu **Bối Saf
 - **Liên kết Website boisaffron.vn**: tự động đăng nhập trang quản trị `/@admin`, đồng bộ đơn mới & cập nhật trạng thái theo chu kỳ (polling 30–600 giây), ánh xạ trạng thái đơn/thanh toán, lưu log `FROM_WEBSITE`.
 - **Liên kết Haravan**: webhook `orders/create|updated|paid|fulfilled` + đồng bộ đơn thủ công.
 - **Google Sheets**: tự động đẩy/upsert đơn sang 2 tab `Khach_Le` / `Doanh_Nghiep` (Service Account), cấu hình Sheet ID & khóa ngay trong app.
+- **File logo PDF theo từng đơn hàng**: tải lên / thay thế / xóa file logo PDF (tối đa 10 MB) ngay trên bảng đơn hàng hoặc khi tạo đơn mới; file lưu tại `uploads/logos` trên máy chủ và link file tự động đồng bộ vào cột `File Logo (PDF)` trên Google Sheet.
 - **Cổng mật khẩu bảo vệ cấu hình**: 3 chức năng Liên kết Website, Liên kết Haravan, Cài đặt Google Sheet đều yêu cầu nhập mật khẩu cấu hình (`CONFIG_GATE_PASSWORD`, mặc định `Master@2027`).
 - **AI Quick-Parse**: bóc tách text/ảnh chụp đơn Facebook/Zalo & hợp đồng B2B (Gemini API).
 
@@ -37,8 +38,9 @@ Tạo/đặt lại mật khẩu admin: `npm run auth:reset-admin` (mật khẩu 
 
 ## Biến môi trường & dữ liệu nhạy cảm
 
-- `.env`, `prisma/dev.db`, backup CSDL, log, file tạm đều **đã nằm trong `.gitignore`** và không bao giờ được push lên GitHub.
-- Cấu hình Google Sheets, Haravan, Website và tài khoản người dùng nằm trong `prisma/dev.db` — hãy bảo vệ file này và sao lưu định kỳ.
+- `.env`, `prisma/dev.db`, backup CSDL, log, file tạm, thư mục `uploads/` (file logo PDF người dùng tải lên) đều **đã nằm trong `.gitignore`** và không bao giờ được push lên GitHub.
+- Cấu hình Google Sheets, Haravan, Website và tài khoản người dùng nằm trong `prisma/dev.db` — hãy bảo vệ file này và sao lưu định kỳ. File logo PDF lưu tại `uploads/logos/` (đổi bằng `LOGO_UPLOAD_DIR`) cũng cần được sao lưu.
+- Biến môi trường tùy chọn `APP_PUBLIC_URL` (mặc định `https://boi-saffron.duckdns.org`) dùng để tạo link tuyệt đối của file logo PDF ghi vào Google Sheet.
 
 ## Tài liệu
 

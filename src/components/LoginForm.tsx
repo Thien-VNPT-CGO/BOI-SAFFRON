@@ -30,9 +30,15 @@ interface Props {
   defaultUsername: string;
   temporaryPassword: string | null;
   mustChangePassword: boolean;
+  /** Đường dẫn nội bộ cần quay lại sau khi đăng nhập (VD: link file logo PDF từ Google Sheet) */
+  nextPath?: string | null;
 }
 
-export default function LoginForm({ defaultUsername, temporaryPassword }: Props) {
+export default function LoginForm({
+  defaultUsername,
+  temporaryPassword,
+  nextPath,
+}: Props) {
   const [username, setUsername] = useState(defaultUsername);
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -82,6 +88,7 @@ export default function LoginForm({ defaultUsername, temporaryPassword }: Props)
         ok?: boolean;
         error?: string;
         remainingAttempts?: number;
+        mustChangePassword?: boolean;
       } = {};
       try {
         data = await res.json();
@@ -99,8 +106,16 @@ export default function LoginForm({ defaultUsername, temporaryPassword }: Props)
         return;
       }
 
-      // Đăng nhập thành công → chuyển vào trang quản trị (tải lại đầy đủ để nhận phiên mới)
-      window.location.assign("/");
+      // Đăng nhập thành công → quay lại link đang mở (nếu có) hoặc vào trang quản trị.
+      // Nếu bắt buộc đổi mật khẩu lần đầu thì luôn vào trang quản trị để đổi mật khẩu trước.
+      const safeNext =
+        typeof nextPath === "string" &&
+        nextPath.startsWith("/") &&
+        !nextPath.startsWith("//") &&
+        !nextPath.startsWith("/\\")
+          ? nextPath
+          : null;
+      window.location.assign(!data.mustChangePassword && safeNext ? safeNext : "/");
     } catch {
       setError("Không kết nối được tới máy chủ. Vui lòng kiểm tra mạng và thử lại.");
       setLoading(false);

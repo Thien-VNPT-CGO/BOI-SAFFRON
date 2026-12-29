@@ -15,6 +15,7 @@ import {
   ClipboardList,
   Clock,
   FileSpreadsheet,
+  FileText,
   Filter,
   Globe,
   KeyRound,
@@ -29,7 +30,9 @@ import {
   Sparkles,
   StickyNote,
   Store,
+  Trash2,
   Truck,
+  Upload,
   Users,
   Wallet,
   X,
@@ -49,6 +52,7 @@ import {
 } from "@/lib/brand";
 import {
   CustomerType,
+  MAX_LOGO_PDF_MB,
   ORDER_STATUS_META,
   OrderSource,
   OrderStatus,
@@ -56,6 +60,7 @@ import {
   PaymentStatus,
   SOURCE_LABELS,
   formatDateVN,
+  formatFileSize,
   formatVND,
   getDeliveryUrgency,
 } from "@/lib/constants";
@@ -82,10 +87,20 @@ export interface SerializedOrder {
   taxCode: string | null;
   contractNumber: string | null;
   contractUrl: string | null;
+  logoFileName: string | null;
+  logoFileSize: number | null;
+  logoUploadedAt: string | null;
   vatIssued: boolean;
   sheetName: string;
   syncStatus: string;
   createdAt: string;
+}
+
+/** Phản hồi đồng bộ Google Sheet kèm theo khi tải lên / xóa file logo PDF */
+interface LogoSheetSyncResult {
+  synced?: boolean;
+  skipped?: boolean;
+  error?: string;
 }
 
 interface Props {
@@ -267,6 +282,117 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
     }
   }
 
+  /** Đóng modal tạo đơn và xóa file logo đã chọn (tránh file cũ còn sót lại khi mở modal lần sau) */
+  function closeCreateModal() {
+    setShowCreateModal(false);
+    setCreateLogoFile(null);
+    if (createLogoInputRef.current) createLogoInputRef.current.value = "";
+  }
+
+  /** Kiểm tra file người dùng chọn có phải PDF hợp lệ và trong giới hạn dung lượng không */
+  function validateLogoFile(file: File): string | null {
+    if (!/\.pdf$/i.test(file.name) || (file.type && file.type !== "application/pdf")) {
+      return "Chỉ chấp nhận file PDF (.pdf).";
+    }
+    if (file.size <= 0) return "File PDF rỗng. Vui lòng chọn file khác.";
+    if (file.size > MAX_LOGO_PDF_MB * 1024 * 1024) {
+      return `File PDF tối đa ${MAX_LOGO_PDF_MB} MB.`;
+    }
+    return null;
+  }
+
+  /**
+   * Tải lên (hoặc thay thế) file logo PDF của 1 đơn hàng.
+   * Trả về đơn hàng đã cập nhật nếu thành công, null nếu thất bại.
+   */
+  async function uploadLogo(orderId: string, file: File): Promise<SerializedOrder | null> {
+    const invalid = validateLogoFile(file);
+    if (invalid) {
+      alert(invalid);
+      return null;
+    }
+    setLogoBusyId(orderId);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch(`/api/orders/${orderId}/logo`, {
+        method: "POST",
+        body: fd,
+      });
+      if (res.status === 401) {
+        window.location.assign("/login");
+        return null;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        order?: SerializedOrder;
+        sheetSync?: LogoSheetSyncResult;
+        error?: string;
+      };
+      if (!res.ok || !data.order) {
+        alert(data.error || "Không thể tải lên file logo PDF. Vui lòng thử lại.");
+        return null;
+      }
+      setOrders((prev) => prev.map((item) => (item.id === orderId ? data.order! : item)));
+      setLastUpdatedAt(new Date());
+      if (data.sheetSync && !data.sheetSync.synced && !data.sheetSync.skipped) {
+        alert(
+          `Đã lưu file logo PDF nhưng chưa đồng bộ được Google Sheet: ${
+            data.sheetSync.error || "Lỗi không xác định"
+          }. Bấm "Thử lại" ở cột Sheet Sync để đồng bộ lại.`
+        );
+      }
+      return data.order;
+    } catch (err) {
+      console.error(err);
+      alert("Lỗi kết nối khi tải lên file logo PDF. Vui lòng kiểm tra mạng và thử lại.");
+      return null;
+    } finally {
+      setLogoBusyId(null);
+    }
+  }
+
+  /** Xóa file logo PDF của 1 đơn hàng (có hỏi xác nhận trước khi xóa) */
+  async function deleteLogo(order: SerializedOrder) {
+    if (
+      !window.confirm(
+        `Xóa file logo PDF "${order.logoFileName || ""}" của đơn ${order.orderCode}?`
+      )
+    ) {
+      return;
+    }
+    setLogoBusyId(order.id);
+    try {
+      const res = await fetch(`/api/orders/${order.id}/logo`, { method: "DELETE" });
+      if (res.status === 401) {
+        window.location.assign("/login");
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        order?: SerializedOrder;
+        sheetSync?: LogoSheetSyncResult;
+        error?: string;
+      };
+      if (!res.ok || !data.order) {
+        alert(data.error || "Không thể xóa file logo PDF. Vui lòng thử lại.");
+        return;
+      }
+      setOrders((prev) => prev.map((item) => (item.id === order.id ? data.order! : item)));
+      setLastUpdatedAt(new Date());
+      if (data.sheetSync && !data.sheetSync.synced && !data.sheetSync.skipped) {
+        alert(
+          `Đã xóa file logo PDF nhưng chưa đồng bộ được Google Sheet: ${
+            data.sheetSync.error || "Lỗi không xác định"
+          }. Bấm "Thử lại" ở cột Sheet Sync để đồng bộ lại.`
+        );
+      }
+    } catch (err) {
+      console.error(err);
+      alert("Lỗi kết nối khi xóa file logo PDF. Vui lòng thử lại.");
+    } finally {
+      setLogoBusyId(null);
+    }
+  }
+
   // Create form state
   const [formData, setFormData] = useState({
     customerType: "RETAIL" as CustomerType,
@@ -288,6 +414,12 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
     notes: "",
   });
   const [creating, setCreating] = useState(false);
+  // File logo PDF chọn kèm khi tạo đơn mới (tùy chọn) — sẽ được tải lên ngay sau khi tạo đơn
+  const [createLogoFile, setCreateLogoFile] = useState<File | null>(null);
+  const createLogoInputRef = useRef<HTMLInputElement>(null);
+
+  // Đơn hàng đang tải lên / xóa file logo PDF
+  const [logoBusyId, setLogoBusyId] = useState<string | null>(null);
 
   const stats = useMemo(() => {
     const activeOrders = orders.filter((o) => o.orderStatus !== "CANCELLED");
@@ -347,6 +479,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
           o.salesRep || "",
           o.notes || "",
           o.deliveryNote || "",
+          o.logoFileName || "",
         ]
           .join(" ")
           .toLowerCase();
@@ -437,11 +570,25 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
       });
       if (!res.ok) throw new Error("Tạo đơn thất bại");
       const { order } = await res.json();
-      setOrders((prev) => [order, ...prev]);
+
+      // Nếu người dùng có chọn file logo PDF kèm theo → tải lên ngay sau khi tạo đơn
+      let finalOrder: SerializedOrder = order;
+      if (createLogoFile) {
+        const uploaded = await uploadLogo(order.id, createLogoFile);
+        if (uploaded) {
+          finalOrder = uploaded;
+        } else {
+          alert(
+            "Đơn hàng đã được tạo nhưng chưa tải lên được file logo PDF. Hãy thử tải lên lại trên bảng đơn hàng."
+          );
+        }
+      }
+
+      setOrders((prev) => [finalOrder, ...prev]);
       setPage(1); // Đơn mới được thêm lên đầu danh sách → về trang 1 để thấy ngay
       if (tableWrapRef.current) tableWrapRef.current.scrollTop = 0;
       setLastUpdatedAt(new Date());
-      setShowCreateModal(false);
+      closeCreateModal();
       setFormData({
         customerType: "RETAIL",
         source: "FACEBOOK",
@@ -857,7 +1004,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
             tabIndex={0}
             className="orders-scroll h-[clamp(380px,70vh,700px)] overflow-auto overscroll-x-contain focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-300"
           >
-            <table className="w-full min-w-[1180px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[1320px] border-collapse text-left text-sm">
               <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_#e2e8f0]">
                 <tr className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
                   <th className="px-4 py-3">Mã đơn &amp; Nguồn</th>
@@ -866,6 +1013,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
                   <th className="px-4 py-3 text-rose-700">2. Thanh toán</th>
                   <th className="px-4 py-3 text-rose-700">3. Trạng thái đơn</th>
                   <th className="px-4 py-3">Ghi chú</th>
+                  <th className="px-4 py-3">Logo PDF</th>
                   <th className="px-4 py-3 text-right">Tổng / Còn thu</th>
                   <th className="px-4 py-3 text-center">Sheet Sync</th>
                 </tr>
@@ -873,7 +1021,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
               <tbody className="[&>tr+tr>td]:border-t-2 [&>tr+tr>td]:border-slate-200">
                 {filteredOrders.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-12 text-center text-slate-400">
+                    <td colSpan={9} className="px-4 py-12 text-center text-slate-400">
                       Không có đơn hàng nào khớp bộ lọc hiện tại.
                     </td>
                   </tr>
@@ -1013,6 +1161,16 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
                             value={order.notes}
                             saving={updatingId === order.id}
                             onSave={(next) => quickUpdate(order.id, { notes: next })}
+                          />
+                        </td>
+
+                        {/* File logo PDF theo từng đơn hàng — tải lên/thay thế/xóa, tự đồng bộ link sang Sheet */}
+                        <td className="px-4 py-3 align-top">
+                          <LogoCell
+                            order={order}
+                            busy={logoBusyId === order.id}
+                            onUpload={(file) => void uploadLogo(order.id, file)}
+                            onDelete={() => void deleteLogo(order)}
                           />
                         </td>
 
@@ -1269,7 +1427,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h2 className="text-lg font-bold text-slate-900">Tạo đơn hàng mới</h2>
               <button
-                onClick={() => setShowCreateModal(false)}
+                onClick={closeCreateModal}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
               >
                 <X className="h-5 w-5" />
@@ -1472,10 +1630,62 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
                 />
               </div>
 
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">
+                  File logo PDF (tùy chọn)
+                </label>
+                <input
+                  ref={createLogoInputRef}
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null;
+                    if (file) {
+                      const invalid = validateLogoFile(file);
+                      if (invalid) {
+                        alert(invalid);
+                        e.target.value = "";
+                        setCreateLogoFile(null);
+                        return;
+                      }
+                    }
+                    setCreateLogoFile(file);
+                  }}
+                  className="block w-full cursor-pointer rounded-lg border border-dashed border-slate-300 bg-slate-50/60 px-3 py-2 text-xs text-slate-600 file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:bg-rose-50 file:px-2.5 file:py-1.5 file:text-xs file:font-semibold file:text-rose-700 hover:border-rose-300"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Chỉ nhận file <strong>.pdf</strong>, tối đa {MAX_LOGO_PDF_MB} MB. File được lưu
+                  riêng theo đơn hàng và tự động đồng bộ link vào cột{" "}
+                  <strong>File Logo (PDF)</strong> trên Google Sheet.
+                </p>
+                {createLogoFile && (
+                  <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-rose-100 bg-rose-50/70 px-2.5 py-1.5 text-[11px] text-rose-800">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <FileText className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate font-semibold">{createLogoFile.name}</span>
+                      <span className="shrink-0 text-rose-600/80">
+                        ({formatFileSize(createLogoFile.size)})
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreateLogoFile(null);
+                        if (createLogoInputRef.current) createLogoInputRef.current.value = "";
+                      }}
+                      title="Bỏ chọn file"
+                      className="shrink-0 cursor-pointer rounded p-0.5 text-rose-500 hover:bg-white hover:text-rose-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
                 <button
                   type="button"
-                  onClick={() => setShowCreateModal(false)}
+                  onClick={closeCreateModal}
                   className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
                 >
                   Hủy
@@ -1635,5 +1845,101 @@ function NoteCell({
         </span>
       )}
     </button>
+  );
+}
+
+/* ============================================================================
+ *  Ô FILE LOGO PDF — tải lên / xem / thay thế / xóa file logo PDF của đơn hàng
+ *  (lưu qua POST/DELETE /api/orders/[id]/logo, tự đồng bộ link sang Google Sheet)
+ * ========================================================================== */
+function LogoCell({
+  order,
+  busy,
+  onUpload,
+  onDelete,
+}: {
+  order: SerializedOrder;
+  busy: boolean;
+  onUpload: (file: File) => void;
+  onDelete: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const hasLogo = Boolean(order.logoFileName);
+  const version = order.logoUploadedAt ? new Date(order.logoUploadedAt).getTime() : 0;
+  const viewUrl = `/api/orders/${order.id}/logo?v=${version}`;
+
+  return (
+    <div className="flex w-[186px] flex-col items-start gap-1">
+      <input
+        ref={inputRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = ""; // cho phép chọn lại đúng file vừa chọn ở lần sau
+          if (file) onUpload(file);
+        }}
+      />
+
+      {hasLogo ? (
+        <>
+          <a
+            href={viewUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={`Mở file logo PDF: ${order.logoFileName}`}
+            className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100"
+          >
+            <FileText className="h-3.5 w-3.5 shrink-0" />
+            <span className="max-w-[138px] truncate">{order.logoFileName}</span>
+          </a>
+          <div className="flex items-center gap-1.5 text-[10px]">
+            {order.logoFileSize ? (
+              <span className="text-slate-500">{formatFileSize(order.logoFileSize)}</span>
+            ) : null}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => inputRef.current?.click()}
+              title="Thay thế file logo PDF"
+              className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 font-semibold text-slate-600 transition hover:bg-slate-100 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {busy ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Upload className="h-3 w-3" />
+              )}
+              {busy ? "Đang lưu..." : "Thay file"}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onDelete}
+              title="Xóa file logo PDF khỏi đơn hàng"
+              className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 font-semibold text-slate-500 transition hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Trash2 className="h-3 w-3" />
+              Xóa
+            </button>
+          </div>
+        </>
+      ) : (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => inputRef.current?.click()}
+          title={`Tải lên file logo PDF (.pdf, tối đa ${MAX_LOGO_PDF_MB} MB)`}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {busy ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Upload className="h-3.5 w-3.5" />
+          )}
+          {busy ? "Đang tải lên..." : "Tải PDF lên"}
+        </button>
+      )}
+    </div>
   );
 }

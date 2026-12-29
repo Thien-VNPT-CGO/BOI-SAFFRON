@@ -430,5 +430,26 @@ export function buildTabStyleRequests(
     },
   });
 
+  // 13) Cột "File Logo (PDF)" (cột cuối cùng): tô xanh gạch chân cho các ô có link file
+  const logoCol = totalCols - 1;
+  const logoL = colLetter(logoCol);
+  reqs.push({
+    addConditionalFormatRule: {
+      index: 0,
+      rule: {
+        ranges: [range(sheetId, DATA_START_INDEX, GRID_ROWS, logoCol, logoCol + 1)],
+        booleanRule: {
+          condition: {
+            type: "CUSTOM_FORMULA",
+            values: [{ userEnteredValue: `=LEFT($${logoL}${DATA_START_ROW},4)="http"` }],
+          },
+          format: {
+            textFormat: { foregroundColor: hexToRgb("#1D4ED8"), underline: true },
+          },
+        },
+      },
+    },
+  });
+
   return reqs;
 }

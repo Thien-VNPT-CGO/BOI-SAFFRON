@@ -6,6 +6,7 @@ import {
 } from "@/lib/google-sheets";
 import { requireApiUser, unauthorizedResponse } from "@/lib/auth";
 import { requireConfigGateUnlocked } from "@/lib/config-gate";
+import { getRequestBaseUrl } from "@/lib/app-url";
 
 export async function POST(req: NextRequest) {
   try {
@@ -28,7 +29,9 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "sync_one" && body.orderId) {
-      const result = await syncOrderToGoogleSheet(String(body.orderId));
+      const result = await syncOrderToGoogleSheet(String(body.orderId), {
+        baseUrl: getRequestBaseUrl(req),
+      });
       return NextResponse.json(result, { status: result.synced ? 200 : 400 });
     }
 

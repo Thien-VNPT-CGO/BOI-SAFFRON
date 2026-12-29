@@ -68,6 +68,7 @@ export const RETAIL_HEADERS = [
   "Còn phải thu (VNĐ)",
   "Lưu ý giao hàng",
   "Ghi chú",
+  "File Logo (PDF)",
 ];
 
 export const CORPORATE_HEADERS = [
@@ -91,14 +92,15 @@ export const CORPORATE_HEADERS = [
   "Đã cọc / Đã thu (VNĐ)",
   "Còn phải thu (VNĐ)",
   "Ghi chú",
+  "File Logo (PDF)",
 ];
 
 const RETAIL_WIDTHS = [
-  110, 100, 145, 120, 115, 150, 145, 190, 112, 290, 340, 130, 135, 130, 200, 220,
+  110, 100, 145, 120, 115, 150, 145, 190, 112, 290, 340, 130, 135, 130, 200, 220, 190,
 ];
 const CORPORATE_WIDTHS = [
   110, 100, 145, 120, 115, 115, 150, 145, 220, 115, 130, 105, 170, 112, 290, 340,
-  140, 135, 130, 220,
+  140, 135, 130, 220, 190,
 ];
 
 export interface KpiSpec {
@@ -232,8 +234,30 @@ export function safeText(v: string | null | undefined, opts?: { forceText?: bool
   return s;
 }
 
+/**
+ * Link công khai (tuyệt đối) để mở file logo PDF của đơn hàng.
+ * Trả về chuỗi rỗng nếu đơn chưa có file logo hoặc chưa biết URL gốc của app.
+ */
+export function buildOrderLogoUrl(
+  order: Pick<Order, "id" | "logoFileName" | "logoUploadedAt">,
+  baseUrl?: string
+): string {
+  const base = String(baseUrl || "").trim().replace(/\/+$/, "");
+  if (!order.logoFileName || !base) return "";
+  const version = order.logoUploadedAt ? new Date(order.logoUploadedAt).getTime() : 0;
+  return `${base}/api/orders/${order.id}/logo?v=${version}`;
+}
+
+export interface MapOrderRowOptions {
+  /** URL gốc công khai của app, dùng để tạo link file logo PDF trong Sheet */
+  logoBaseUrl?: string;
+}
+
 /** Map 1 đơn hàng → mảng giá trị đúng thứ tự cột của tab tương ứng */
-export function mapOrderToRow(order: Order): (string | number)[] {
+export function mapOrderToRow(
+  order: Order,
+  opts?: MapOrderRowOptions
+): (string | number)[] {
   const sourceLabel = SOURCE_LABELS[order.source as OrderSource]?.label || order.source;
   const paymentLabel =
     PAYMENT_STATUS_META[order.paymentStatus as PaymentStatus]?.label || order.paymentStatus;
@@ -241,6 +265,7 @@ export function mapOrderToRow(order: Order): (string | number)[] {
     ORDER_STATUS_META[order.orderStatus as OrderStatus]?.label || order.orderStatus;
   const createdStr = toVnISODate(order.createdAt);
   const deliveryStr = toVnISODate(order.deliveryDate);
+  const logoUrl = buildOrderLogoUrl(order, opts?.logoBaseUrl);
 
   if (order.customerType === "CORPORATE") {
     const notes = [order.deliveryNote, order.notes].filter(Boolean).join(" | ");
@@ -265,6 +290,7 @@ export function mapOrderToRow(order: Order): (string | number)[] {
       order.depositAmount,
       order.remainingAmount,
       safeText(notes),
+      logoUrl,
     ];
   }
 
@@ -285,5 +311,6 @@ export function mapOrderToRow(order: Order): (string | number)[] {
     order.remainingAmount,
     safeText(order.deliveryNote),
     safeText(order.notes),
+    logoUrl,
   ];
 }

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { removeOrderFromGoogleSheet, syncOrderToGoogleSheet } from "@/lib/google-sheets";
 import { requireApiUser, unauthorizedResponse } from "@/lib/auth";
+import { getRequestBaseUrl } from "@/lib/app-url";
+import { deleteLogoPdf } from "@/lib/logo-files";
 
 export async function PATCH(
   req: NextRequest,
@@ -96,6 +98,7 @@ export async function PATCH(
     // Nếu đơn đổi phân loại Cá nhân ↔ Doanh nghiệp, hệ thống tự xóa dòng cũ ở tab kia.
     await syncOrderToGoogleSheet(updated.id, {
       previousCustomerType: existing.customerType,
+      baseUrl: getRequestBaseUrl(req),
     });
     const freshOrder = await prisma.order.findUnique({ where: { id: updated.id } });
 
@@ -120,6 +123,11 @@ export async function DELETE(
       return NextResponse.json({ error: "Không tìm thấy đơn hàng" }, { status: 404 });
     }
     await prisma.order.delete({ where: { id } });
+
+    // Xóa file logo PDF đính kèm trên ổ đĩa (nếu có) — lỗi file không ảnh hưởng việc xóa đơn
+    await deleteLogoPdf(existing.id).catch((err) => {
+      console.error("DELETE order logo file error:", err);
+    });
 
     // Xóa dòng tương ứng trên Google Sheet (nếu đã cấu hình) để Sheet không còn đơn đã xóa
     await removeOrderFromGoogleSheet(existing.orderCode, existing.customerType);

@@ -6,11 +6,15 @@ import { NextRequest, NextResponse } from "next/server";
  * - Việc xác thực phiên thật sự (DB, hạn dùng, thu hồi) luôn được kiểm tra lại
  *   ở server (page.tsx + requireApiUser() trong từng API route).
  * - Các route công khai: /login, /api/auth/*, /api/webhooks/* (Haravan gọi trực tiếp).
+ * - Riêng GET /api/orders/[id]/logo được đi qua để route tự xử lý: nếu người dùng
+ *   bấm link file logo PDF từ Google Sheet khi chưa đăng nhập, trình duyệt sẽ được
+ *   chuyển về /login?next=... thay vì nhận JSON 401.
  */
 const SESSION_COOKIE_NAME = "bs_session";
 
 const PUBLIC_PAGE_PATHS = new Set(["/login"]);
 const PUBLIC_API_PREFIXES = ["/api/auth/", "/api/webhooks/"];
+const ORDER_LOGO_PATH = /^\/api\/orders\/[^/]+\/logo\/?$/;
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
@@ -19,6 +23,9 @@ export function middleware(req: NextRequest) {
   // ===== API =====
   if (pathname.startsWith("/api/")) {
     if (PUBLIC_API_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
+      return NextResponse.next();
+    }
+    if (req.method === "GET" && ORDER_LOGO_PATH.test(pathname)) {
       return NextResponse.next();
     }
     if (!hasSessionCookie) {
