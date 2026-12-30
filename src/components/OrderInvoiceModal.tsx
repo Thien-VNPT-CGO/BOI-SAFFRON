@@ -1,0 +1,792 @@
+"use client";
+
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  Building2,
+  CalendarDays,
+  CheckCircle2,
+  CreditCard,
+  Hash,
+  Loader2,
+  Mail,
+  MapPin,
+  Phone,
+  Printer,
+  Receipt,
+  Save,
+  User,
+  X,
+} from "lucide-react";
+import type { SerializedOrder } from "@/components/OrdersDashboard";
+import { formatInvoiceMoney, buildInvoiceData, type InvoiceData } from "@/lib/invoice";
+
+interface Props {
+  order: SerializedOrder;
+  onClose: () => void;
+  onSaved: (order: SerializedOrder) => void;
+}
+
+function toDateInputValue(value: string | null | undefined): string {
+  if (!value) return "";
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return "";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function todayDateInputValue(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function escapeHtml(value: string | null | undefined): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function buildPrintHtml(order: SerializedOrder, data: InvoiceData): string {
+  const itemRows = data.lines
+    .map((line) => {
+      const sub =
+        line.setItems.length > 0
+          ? `<div class="sub">Gồm: ${escapeHtml(line.setItems.join(", "))}</div>`
+          : "";
+      return `<tr>
+        <td class="center">${line.stt}</td>
+        <td><strong>${escapeHtml(line.name)}</strong>${sub}</td>
+        <td class="center">${line.quantity}</td>
+        <td class="right">${line.price > 0 ? escapeHtml(formatInvoiceMoney(line.price)) : "—"}</td>
+        <td class="right">${line.amount > 0 ? escapeHtml(formatInvoiceMoney(line.amount)) : "—"}</td>
+      </tr>`;
+    })
+    .join("");
+
+  const buyerRows = [
+    data.kind === "VAT"
+      ? `<div class="row"><span class="k">Đơn vị mua hàng:</span><span class="v">${escapeHtml(
+          data.buyer.name
+        )}</span></div>
+         <div class="row"><span class="k">Mã số thuế:</span><span class="v">${escapeHtml(
+           data.buyer.taxCode || "—"
+         )}</span></div>`
+      : `<div class="row"><span class="k">Họ và tên người mua:</span><span class="v">${escapeHtml(
+          data.buyer.name
+        )}</span></div>`,
+    data.kind === "VAT"
+      ? `<div class="row"><span class="k">Người liên hệ:</span><span class="v">${escapeHtml(
+          data.buyer.contactName || "—"
+        )}</span></div>`
+      : "",
+    `<div class="row"><span class="k">Điện thoại:</span><span class="v">${escapeHtml(
+      data.buyer.phone || "—"
+    )}</span></div>`,
+    `<div class="row"><span class="k">Email nhận hóa đơn:</span><span class="v">${escapeHtml(
+      data.buyer.email || "—"
+    )}</span></div>`,
+    `<div class="row"><span class="k">Địa chỉ:</span><span class="v">${escapeHtml(
+      data.buyer.address || "—"
+    )}</span></div>`,
+    data.buyer.contractNumber
+      ? `<div class="row"><span class="k">Số hợp đồng:</span><span class="v">${escapeHtml(
+          data.buyer.contractNumber
+        )}</span></div>`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("");
+
+  return `<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtml(data.title)} - ${escapeHtml(data.orderCode)}</title>
+<style>
+  @page { size: A4 portrait; margin: 14mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Roboto, Arial, sans-serif; color: #0f172a; font-size: 12px; line-height: 1.45; margin: 0; }
+  .page { max-width: 190mm; margin: 0 auto; }
+  .head { text-align: center; border-bottom: 2px solid #7a1f2b; padding-bottom: 10px; margin-bottom: 14px; }
+  .company { font-size: 13px; font-weight: 700; color: #7a1f2b; text-transform: uppercase; }
+  .brand { font-size: 11px; color: #475569; margin-top: 2px; }
+  .title { font-size: 19px; font-weight: 800; margin-top: 10px; letter-spacing: 0.4px; }
+  .meta { margin-top: 6px; font-size: 11.5px; color: #334155; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+  .box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 9px 11px; }
+  .box h3 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: #7a1f2b; }
+  .row { display: flex; gap: 6px; margin: 2px 0; font-size: 11.5px; }
+  .k { color: #64748b; min-width: 108px; flex-shrink: 0; }
+  .v { font-weight: 600; word-break: break-word; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { border: 1px solid #cbd5e1; padding: 7px 8px; vertical-align: top; }
+  th { background: #f8f1e4; color: #7a1f2b; font-size: 11px; text-transform: uppercase; }
+  .center { text-align: center; }
+  .right { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .sub { font-size: 10.5px; color: #64748b; margin-top: 2px; font-weight: 400; }
+  .totals { margin-top: 10px; margin-left: auto; width: 60%; }
+  .totals .line { display: flex; justify-content: space-between; padding: 3px 0; font-size: 12px; }
+  .totals .grand { border-top: 2px solid #7a1f2b; margin-top: 4px; padding-top: 6px; font-size: 14px; font-weight: 800; color: #7a1f2b; }
+  .note { margin-top: 10px; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 8px 10px; font-size: 11.5px; white-space: pre-line; }
+  .signatures { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 28px; text-align: center; font-size: 11.5px; }
+  .signatures .role { font-weight: 700; }
+  .signatures .hint { color: #64748b; font-style: italic; font-size: 10.5px; margin-top: 2px; }
+  .sign-space { height: 64px; }
+  .footer { margin-top: 16px; text-align: center; font-size: 10px; color: #94a3b8; border-top: 1px solid #e2e8f0; padding-top: 6px; }
+</style>
+</head>
+<body>
+  <div class="page">
+    <div class="head">
+      <div class="company">${escapeHtml(data.seller.companyName)}</div>
+      <div class="brand">${escapeHtml(data.seller.brandName)} • ${escapeHtml(
+    data.seller.address
+  )}</div>
+      <div class="title">${escapeHtml(data.title)}</div>
+      <div class="meta">
+        Số hóa đơn: <strong>${escapeHtml(
+          data.invoiceNumber || data.suggestedInvoiceNumber
+        )}</strong>
+        &nbsp;•&nbsp; Ngày lập: <strong>${escapeHtml(data.createdAtLabel)}</strong>
+        &nbsp;•&nbsp; Mã đơn: <strong>${escapeHtml(data.orderCode)}</strong>
+      </div>
+      <div class="meta">
+        Trạng thái: <strong>${data.issued ? "Đã xuất hóa đơn" : "Chưa xuất hóa đơn"}</strong>
+        ${data.issuedAtLabel ? ` • Ngày xuất: <strong>${escapeHtml(data.issuedAtLabel)}</strong>` : ""}
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="box">
+        <h3>Bên bán</h3>
+        <div class="row"><span class="k">Đơn vị bán:</span><span class="v">${escapeHtml(
+          data.seller.companyName
+        )}</span></div>
+        <div class="row"><span class="k">Thương hiệu:</span><span class="v">${escapeHtml(
+          data.seller.brandName
+        )}</span></div>
+        <div class="row"><span class="k">Địa chỉ:</span><span class="v">${escapeHtml(
+          data.seller.address
+        )}</span></div>
+      </div>
+      <div class="box">
+        <h3>Bên mua (${escapeHtml(data.kindLabel)})</h3>
+        ${buyerRows}
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th style="width:34px">STT</th>
+          <th>Tên sản phẩm / dịch vụ</th>
+          <th style="width:48px">SL</th>
+          <th style="width:95px">Đơn giá</th>
+          <th style="width:110px">Thành tiền</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${itemRows || `<tr><td colspan="5" class="center">Chưa có thông tin sản phẩm</td></tr>`}
+      </tbody>
+    </table>
+
+    <div class="totals">
+      <div class="line"><span>Tổng tiền hàng</span><span><strong>${escapeHtml(
+        formatInvoiceMoney(data.subtotal)
+      )}</strong></span></div>
+      <div class="line"><span>Đã cọc / đã thu</span><span>${escapeHtml(
+        formatInvoiceMoney(data.depositAmount)
+      )}</span></div>
+      <div class="line"><span>Còn phải thu</span><span>${escapeHtml(
+        formatInvoiceMoney(data.remainingAmount)
+      )}</span></div>
+      <div class="line grand"><span>Tổng tiền thanh toán</span><span>${escapeHtml(
+        formatInvoiceMoney(data.totalAmount)
+      )}</span></div>
+      <div class="line"><span>Trạng thái thanh toán</span><span>${escapeHtml(
+        data.paymentStatusLabel
+      )}</span></div>
+    </div>
+
+    ${
+      data.notes
+        ? `<div class="note"><strong>Ghi chú:</strong> ${escapeHtml(data.notes)}</div>`
+        : ""
+    }
+    ${
+      data.deliveryNote
+        ? `<div class="note"><strong>Lưu ý giao hàng:</strong> ${escapeHtml(
+            data.deliveryNote
+          )}</div>`
+        : ""
+    }
+
+    <div class="signatures">
+      <div>
+        <div class="role">Người mua hàng</div>
+        <div class="hint">(Ký, ghi rõ họ tên)</div>
+        <div class="sign-space"></div>
+      </div>
+      <div>
+        <div class="role">Người bán hàng</div>
+        <div class="hint">(Ký, đóng dấu)</div>
+        <div class="sign-space"></div>
+      </div>
+    </div>
+
+    <div class="footer">
+      Thông tin được lấy tự động từ đơn hàng ${escapeHtml(data.orderCode)} trên hệ thống ${escapeHtml(
+    data.seller.brandName
+  )} Order Hub.
+    </div>
+  </div>
+  <script>window.onload = function () { setTimeout(function () { window.print(); }, 250); };</script>
+</body>
+</html>`;
+}
+
+export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
+  const [issued, setIssued] = useState(order.vatIssued);
+  const [invoiceNumber, setInvoiceNumber] = useState(
+    order.invoiceNumber || `BS-${order.orderCode}`
+  );
+  const [invoiceDate, setInvoiceDate] = useState(
+    toDateInputValue(order.invoiceIssuedAt) || (order.vatIssued ? todayDateInputValue() : "")
+  );
+  const [email, setEmail] = useState(order.customerEmail || "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [savedMessage, setSavedMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saving) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [saving, onClose]);
+
+  const previewOrder = useMemo<SerializedOrder>(() => {
+    const normalizedDate = invoiceDate ? new Date(`${invoiceDate}T00:00:00`) : null;
+    return {
+      ...order,
+      customerEmail: email.trim() || null,
+      vatIssued: issued,
+      invoiceNumber: invoiceNumber.trim() || null,
+      invoiceIssuedAt:
+        issued && normalizedDate && !isNaN(normalizedDate.getTime())
+          ? normalizedDate.toISOString()
+          : null,
+    };
+  }, [order, issued, invoiceNumber, invoiceDate, email]);
+
+  const data = useMemo(() => buildInvoiceData(previewOrder), [previewOrder]);
+
+  async function handleSave() {
+    setSaving(true);
+    setError(null);
+    setSavedMessage(null);
+    try {
+      const patch: Record<string, unknown> = {};
+      if (issued !== order.vatIssued) patch.vatIssued = issued;
+      const nextNumber = invoiceNumber.trim() || null;
+      if (nextNumber !== (order.invoiceNumber || null)) patch.invoiceNumber = nextNumber;
+      const nextDateIso =
+        issued && invoiceDate ? new Date(`${invoiceDate}T00:00:00`).toISOString() : null;
+      const existingDateInput = toDateInputValue(order.invoiceIssuedAt);
+      if (issued && invoiceDate !== existingDateInput) patch.invoiceIssuedAt = nextDateIso;
+      if (!issued && order.invoiceIssuedAt) patch.invoiceIssuedAt = null;
+      const nextEmail = email.trim() || null;
+      if (nextEmail !== (order.customerEmail || null)) patch.customerEmail = nextEmail;
+
+      if (Object.keys(patch).length === 0) {
+        setSavedMessage("Thông tin hóa đơn không có thay đổi.");
+        return;
+      }
+
+      const res = await fetch(`/api/orders/${order.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (res.status === 401) {
+        window.location.assign("/login");
+        return;
+      }
+      const body = (await res.json().catch(() => ({}))) as {
+        order?: SerializedOrder;
+        error?: string;
+      };
+      if (!res.ok || !body.order) {
+        throw new Error(body.error || "Không thể lưu thông tin xuất hóa đơn.");
+      }
+      onSaved(body.order);
+      if (patch.vatIssued !== undefined) {
+        setInvoiceDate(
+          body.order.invoiceIssuedAt
+            ? toDateInputValue(body.order.invoiceIssuedAt)
+            : issued
+            ? todayDateInputValue()
+            : ""
+        );
+      }
+      setSavedMessage("Đã lưu thông tin xuất hóa đơn.");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Không thể lưu thông tin xuất hóa đơn."
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function handlePrint() {
+    const printWindow = window.open("", "_blank", "width=920,height=1200");
+    if (!printWindow) {
+      setError("Trình duyệt đang chặn cửa sổ in. Vui lòng cho phép popup rồi thử lại.");
+      return;
+    }
+    printWindow.document.open();
+    printWindow.document.write(buildPrintHtml(previewOrder, data));
+    printWindow.document.close();
+    printWindow.focus();
+  }
+
+  const inputCls =
+    "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-rose-400 focus:ring-2 focus:ring-rose-100";
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-end justify-center bg-slate-900/70 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="invoice-modal-title"
+        className="flex max-h-[96vh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl bg-slate-50 shadow-2xl sm:rounded-2xl"
+      >
+        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 bg-gradient-to-r from-rose-50 via-white to-amber-50 px-4 py-3.5 sm:px-5">
+          <div className="min-w-0">
+            <p className="text-[10.5px] font-bold uppercase tracking-wider text-rose-700">
+              Xuất hóa đơn tự động
+            </p>
+            <h2
+              id="invoice-modal-title"
+              className="mt-0.5 flex flex-wrap items-center gap-2 text-lg font-extrabold tracking-tight text-slate-900"
+            >
+              <Receipt className="h-5 w-5 text-rose-600" />
+              {data.title}
+              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                {order.orderCode}
+              </span>
+              <span
+                className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                  order.customerType === "CORPORATE"
+                    ? "bg-amber-100 text-amber-800"
+                    : "bg-sky-50 text-sky-700"
+                }`}
+              >
+                {data.kindLabel}
+              </span>
+            </h2>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Thông tin được lấy tự động từ đơn hàng; bạn có thể chỉnh sửa số hóa đơn, ngày xuất
+              và email nhận hóa đơn.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={saving}
+            aria-label="Đóng thông tin xuất hóa đơn"
+            className="shrink-0 cursor-pointer rounded-lg p-1.5 text-slate-400 transition hover:bg-white hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </header>
+
+        <div className="orders-scroll flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+          {/* Form thông tin xuất hóa đơn */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <label className="block">
+                <span className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  <Hash className="h-3.5 w-3.5" /> Số hóa đơn
+                </span>
+                <input
+                  type="text"
+                  value={invoiceNumber}
+                  onChange={(e) => setInvoiceNumber(e.target.value)}
+                  placeholder={data.suggestedInvoiceNumber}
+                  className={inputCls}
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  <CalendarDays className="h-3.5 w-3.5" /> Ngày xuất hóa đơn
+                </span>
+                <input
+                  type="date"
+                  value={invoiceDate}
+                  onChange={(e) => setInvoiceDate(e.target.value)}
+                  disabled={!issued}
+                  className={`${inputCls} disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400`}
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  <Mail className="h-3.5 w-3.5" /> Email nhận hóa đơn
+                </span>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="ten@congty.com"
+                  className={inputCls}
+                />
+              </label>
+              <div className="flex flex-col justify-end">
+                <span className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Trạng thái xuất
+                </span>
+                <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={issued}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setIssued(next);
+                      if (next && !invoiceDate) setInvoiceDate(todayDateInputValue());
+                      if (!next) setInvoiceDate("");
+                    }}
+                    className="h-4 w-4 accent-emerald-600"
+                  />
+                  {issued ? "Đã xuất hóa đơn" : "Chưa xuất hóa đơn"}
+                </label>
+              </div>
+            </div>
+            {(error || savedMessage) && (
+              <div className="mt-3">
+                {error && (
+                  <p className="flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    {error}
+                  </p>
+                )}
+                {savedMessage && (
+                  <p className="flex items-start gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    {savedMessage}
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Bản xem trước hóa đơn đầy đủ */}
+          <section className="print-exact rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
+            <div className="border-b-2 border-rose-800 pb-3 text-center">
+              <div className="text-sm font-extrabold uppercase tracking-wide text-rose-800">
+                {data.seller.companyName}
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500">
+                {data.seller.brandName} • {data.seller.address}
+              </div>
+              <div className="mt-2 text-lg font-extrabold tracking-tight text-slate-900">
+                {data.title}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-600">
+                Số hóa đơn:{" "}
+                <strong>{data.invoiceNumber || data.suggestedInvoiceNumber}</strong>
+                {" · "}Ngày lập: <strong>{data.createdAtLabel}</strong>
+                {" · "}Mã đơn: <strong>{data.orderCode}</strong>
+              </div>
+              <div className="mt-1 text-[11px] text-slate-600">
+                Trạng thái:{" "}
+                <strong className={data.issued ? "text-emerald-700" : "text-amber-700"}>
+                  {data.issued ? "Đã xuất hóa đơn" : "Chưa xuất hóa đơn"}
+                </strong>
+                {data.issuedAtLabel ? ` · Ngày xuất: ${data.issuedAtLabel}` : ""}
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-rose-700">
+                  Bên bán
+                </h3>
+                <dl className="space-y-1.5 text-xs">
+                  <div>
+                    <dt className="text-slate-400">Đơn vị bán</dt>
+                    <dd className="font-semibold text-slate-800">{data.seller.companyName}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-400">Thương hiệu</dt>
+                    <dd className="font-semibold text-slate-800">{data.seller.brandName}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-400">Địa chỉ</dt>
+                    <dd className="text-slate-700">{data.seller.address}</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <h3 className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-rose-700">
+                  {order.customerType === "CORPORATE" ? (
+                    <Building2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <User className="h-3.5 w-3.5" />
+                  )}
+                  Bên mua ({data.kindLabel})
+                </h3>
+                <dl className="space-y-1.5 text-xs">
+                  {order.customerType === "CORPORATE" ? (
+                    <>
+                      <div>
+                        <dt className="text-slate-400">Đơn vị mua hàng</dt>
+                        <dd className="font-semibold text-slate-800">
+                          {data.buyer.name || "—"}
+                        </dd>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <dt className="text-slate-400">Mã số thuế</dt>
+                          <dd className="font-semibold text-slate-800">
+                            {data.buyer.taxCode || "—"}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-slate-400">Số hợp đồng</dt>
+                          <dd className="font-semibold text-slate-800">
+                            {data.buyer.contractNumber || "—"}
+                          </dd>
+                        </div>
+                      </div>
+                      <div>
+                        <dt className="text-slate-400">Người liên hệ</dt>
+                        <dd className="text-slate-700">{data.buyer.contactName || "—"}</dd>
+                      </div>
+                    </>
+                  ) : (
+                    <div>
+                      <dt className="text-slate-400">Họ và tên người mua</dt>
+                      <dd className="font-semibold text-slate-800">{data.buyer.name || "—"}</dd>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <dt className="flex items-center gap-1 text-slate-400">
+                        <Phone className="h-3 w-3" /> Điện thoại
+                      </dt>
+                      <dd className="font-semibold text-slate-800">
+                        {data.buyer.phone || "—"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="flex items-center gap-1 text-slate-400">
+                        <Mail className="h-3 w-3" /> Email
+                      </dt>
+                      <dd className="break-all font-semibold text-slate-800">
+                        {data.buyer.email || "—"}
+                      </dd>
+                    </div>
+                  </div>
+                  <div>
+                    <dt className="flex items-center gap-1 text-slate-400">
+                      <MapPin className="h-3 w-3" /> Địa chỉ
+                    </dt>
+                    <dd className="text-slate-700">{data.buyer.address || "—"}</dd>
+                  </div>
+                </dl>
+              </div>
+            </div>
+
+            {/* Bảng hàng hóa */}
+            <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-amber-50/80 text-[10.5px] uppercase tracking-wide text-rose-800">
+                  <tr>
+                    <th className="px-2.5 py-2 font-bold">STT</th>
+                    <th className="px-2.5 py-2 font-bold">Tên sản phẩm / dịch vụ</th>
+                    <th className="px-2.5 py-2 text-center font-bold">SL</th>
+                    <th className="px-2.5 py-2 text-right font-bold">Đơn giá</th>
+                    <th className="px-2.5 py-2 text-right font-bold">Thành tiền</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {data.lines.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-4 text-center text-slate-400">
+                        Chưa có thông tin sản phẩm trong đơn hàng.
+                      </td>
+                    </tr>
+                  ) : (
+                    data.lines.map((line) => (
+                      <tr key={`${line.stt}-${line.name}`} className="align-top">
+                        <td className="px-2.5 py-2.5 tabular-nums text-slate-500">{line.stt}</td>
+                        <td className="px-2.5 py-2.5">
+                          <div className="font-semibold text-slate-900">{line.name}</div>
+                          {line.setItems.length > 0 && (
+                            <div className="mt-1 text-[11px] leading-snug text-slate-500">
+                              Gồm: {line.setItems.join(", ")}
+                            </div>
+                          )}
+                          {line.extraNote && (
+                            <div className="mt-0.5 text-[11px] text-amber-700">
+                              {line.extraNote}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-2.5 py-2.5 text-center font-semibold tabular-nums text-slate-700">
+                          {line.quantity}
+                        </td>
+                        <td className="px-2.5 py-2.5 text-right tabular-nums text-slate-700">
+                          {line.price > 0 ? formatInvoiceMoney(line.price) : "—"}
+                        </td>
+                        <td className="px-2.5 py-2.5 text-right font-bold tabular-nums text-slate-900">
+                          {line.amount > 0 ? formatInvoiceMoney(line.amount) : "—"}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {!data.hasStructuredPrice && data.lines.length > 0 && (
+              <p className="mt-2 rounded-lg bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
+                Đơn cũ / nhập tay chưa lưu đơn giá từng sản phẩm — tổng tiền thanh toán bên dưới
+                là số tiền chính xác của đơn hàng.
+              </p>
+            )}
+
+            <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="max-w-md space-y-2 text-xs">
+                {data.notes && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+                    <div className="font-semibold text-slate-500">Ghi chú đơn hàng</div>
+                    <div className="mt-0.5 whitespace-pre-line text-slate-700">{data.notes}</div>
+                  </div>
+                )}
+                {data.deliveryNote && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+                    <div className="font-semibold text-slate-500">Lưu ý giao hàng</div>
+                    <div className="mt-0.5 whitespace-pre-line text-slate-700">
+                      {data.deliveryNote}
+                    </div>
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500">
+                  <span>
+                    Trạng thái đơn: <strong className="text-slate-700">{data.orderStatusLabel}</strong>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <CreditCard className="h-3 w-3" />
+                    Thanh toán:{" "}
+                    <strong className="text-slate-700">{data.paymentStatusLabel}</strong>
+                  </span>
+                  {data.paymentDueDateLabel && (
+                    <span>
+                      Hạn thanh toán:{" "}
+                      <strong className="text-slate-700">{data.paymentDueDateLabel}</strong>
+                    </span>
+                  )}
+                  {data.salesRep && (
+                    <span>
+                      Sale: <strong className="text-slate-700">{data.salesRep}</strong>
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="w-full shrink-0 space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3 text-sm sm:w-72">
+                <div className="flex justify-between gap-3 text-xs">
+                  <span className="text-slate-600">Tổng tiền hàng</span>
+                  <span className="font-semibold tabular-nums text-slate-800">
+                    {formatInvoiceMoney(data.subtotal)}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3 text-xs">
+                  <span className="text-slate-600">Đã cọc / đã thu</span>
+                  <span className="font-semibold tabular-nums text-emerald-700">
+                    {formatInvoiceMoney(data.depositAmount)}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3 text-xs">
+                  <span className="text-slate-600">Còn phải thu</span>
+                  <span
+                    className={`font-semibold tabular-nums ${
+                      data.remainingAmount > 0 ? "text-rose-600" : "text-emerald-700"
+                    }`}
+                  >
+                    {formatInvoiceMoney(data.remainingAmount)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-3 border-t border-slate-200 pt-1.5">
+                  <span className="text-xs font-bold text-slate-700">Tổng tiền thanh toán</span>
+                  <span className="text-base font-extrabold tabular-nums text-rose-700">
+                    {formatInvoiceMoney(data.totalAmount)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-4 py-3 sm:px-5">
+          <p className="text-[11px] leading-snug text-slate-500">
+            {data.issued ? (
+              <>
+                Hóa đơn đã được đánh dấu xuất
+                {data.issuedAtLabel ? ` ngày ${data.issuedAtLabel}` : ""}
+                {data.invoiceNumber ? ` · Số ${data.invoiceNumber}` : ""}.
+              </>
+            ) : (
+              <>Chọn “Đã xuất hóa đơn” rồi bấm Lưu để ghi nhận trạng thái xuất hóa đơn.</>
+            )}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={saving}
+              className="cursor-pointer rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              Đóng
+            </button>
+            <button
+              type="button"
+              onClick={handlePrint}
+              disabled={saving}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <Printer className="h-4 w-4" />
+              In hóa đơn
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSave()}
+              disabled={saving}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-rose-700 px-5 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              {saving ? "Đang lưu..." : "Lưu thông tin"}
+            </button>
+          </div>
+        </footer>
+      </div>
+    </div>
+  );
+}

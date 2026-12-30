@@ -90,6 +90,8 @@ export interface SerializedOrder {
   customerName: string;
   phone: string;
   address: string | null;
+  /** Email khách hàng (dùng để gửi/ xuất hóa đơn) */
+  customerEmail: string | null;
   itemsSummary: string;
   /** JSON chi tiết sản phẩm: [{ name, quantity, price, imageUrl, productUrl }] */
   itemsJson: string | null;
@@ -102,6 +104,10 @@ export interface SerializedOrder {
   logoFileSize: number | null;
   logoUploadedAt: string | null;
   vatIssued: boolean;
+  /** Số hóa đơn đã xuất (nếu có) */
+  invoiceNumber: string | null;
+  /** Thời điểm xuất hóa đơn */
+  invoiceIssuedAt: string | null;
   sheetName: string;
   syncStatus: string;
   createdAt: string;
@@ -2303,6 +2309,12 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
         onUndoCheck={() =>
           selectedOrder ? updateOrderChecked(selectedOrder, false) : Promise.resolve(false)
         }
+        onOrderPatched={(updated) => {
+          setOrders((prev) =>
+            prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))
+          );
+          setLastUpdatedAt(new Date());
+        }}
       />
 
       {/* Thông báo nhanh sau khi xác nhận / hoàn tác kiểm tra */}

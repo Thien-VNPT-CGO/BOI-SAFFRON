@@ -14,9 +14,12 @@ import {
   History,
   ImageOff,
   Loader2,
+  Mail,
   MapPin,
   Package,
   Phone,
+  Printer,
+  Receipt,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -27,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import type { SerializedOrder } from "@/components/OrdersDashboard";
+import OrderInvoiceModal from "@/components/OrderInvoiceModal";
 import {
   ORDER_STATUS_META,
   PAYMENT_STATUS_META,
@@ -56,6 +60,8 @@ interface Props {
   onClose: () => void;
   onConfirmCheck: () => Promise<boolean>;
   onUndoCheck: () => Promise<boolean>;
+  /** Cập nhật lại đơn trong danh sách sau khi lưu thông tin xuất hóa đơn */
+  onOrderPatched?: (order: SerializedOrder) => void;
 }
 
 function formatDateTimeVN(value: string | null | undefined): string {
@@ -92,6 +98,7 @@ const LOG_ACTION_META: Record<string, { label: string; className: string }> = {
   FAKE_UNMARKED: { label: "Khôi phục", className: "bg-slate-100 text-slate-600 border-slate-200" },
   HARAVAN_SYNC: { label: "Haravan", className: "bg-indigo-50 text-indigo-700 border-indigo-200" },
   WEBSITE_SYNC: { label: "Website", className: "bg-rose-50 text-rose-700 border-rose-200" },
+  INVOICE_UPDATED: { label: "Hóa đơn", className: "bg-amber-50 text-amber-800 border-amber-200" },
 };
 
 function ProductImage({
@@ -277,13 +284,22 @@ export default function OrderDetailModal({
   onClose,
   onConfirmCheck,
   onUndoCheck,
+  onOrderPatched,
 }: Props) {
   const [logs, setLogs] = useState<OrderLogEntry[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [logsError, setLogsError] = useState(false);
+  const [invoiceOpen, setInvoiceOpen] = useState(false);
+  const [invoiceOverride, setInvoiceOverride] = useState<Partial<SerializedOrder>>({});
 
   const orderId = order?.id ?? null;
   const checkedAt = order?.checkedAt ?? null;
+
+  // Đổi đơn hàng khác → đóng hóa đơn & xóa dữ liệu hóa đơn vừa cập nhật cục bộ
+  useEffect(() => {
+    setInvoiceOpen(false);
+    setInvoiceOverride({});
+  }, [orderId]);
 
   // Khóa cuộn trang & đóng bằng phím Esc khi popup đang mở
   useEffect(() => {
@@ -291,14 +307,14 @@ export default function OrderDetailModal({
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) onClose();
+      if (e.key === "Escape" && !busy && !invoiceOpen) onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [order, busy, onClose]);
+  }, [order, busy, onClose, invoiceOpen]);
 
   // Tải lịch sử thao tác của đơn hàng (tải lại sau khi xác nhận / hoàn tác kiểm tra)
   useEffect(() => {
@@ -345,6 +361,9 @@ export default function OrderDetailModal({
   const hasStructuredItems = structuredItems.length > 0;
 
   if (!order) return null;
+
+  // Gộp các thay đổi thông tin xuất hóa đơn vừa lưu để hiển thị ngay trong popup
+  const viewOrder: SerializedOrder = { ...order, ...invoiceOverride };
 
   const sourceMeta = SOURCE_LABELS[order.source] || SOURCE_LABELS.OTHER;
   const paymentMeta = PAYMENT_STATUS_META[order.paymentStatus];
@@ -581,6 +600,19 @@ export default function OrderDetailModal({
                       <span className="text-slate-400">—</span>
                     )}
                   </Field>
+                  <Field label="Email nhận hóa đơn" className="sm:col-span-2">
+                    {viewOrder.customerEmail ? (
+                      <a
+                        href={`mailto:${viewOrder.customerEmail}`}
+                        className="inline-flex items-center gap-1.5 font-semibold text-rose-700 hover:underline"
+                      >
+                        <Mail className="h-3.5 w-3.5" />
+                        {viewOrder.customerEmail}
+                      </a>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
+                  </Field>
                   <Field label="Địa chỉ nhận hàng" className="sm:col-span-2">
                     {order.address ? (
                       <span className="inline-flex items-start gap-1.5">
@@ -606,8 +638,11 @@ export default function OrderDetailModal({
                         {order.contractNumber || <span className="text-slate-400">—</span>}
                       </Field>
                       <Field label="Xuất hóa đơn VAT">
-                        {order.vatIssued ? (
-                          <span className="font-semibold text-emerald-700">Đã xuất VAT</span>
+                        {viewOrder.vatIssued ? (
+                          <span className="font-semibold text-emerald-700">
+                            Đã xuất VAT
+                            {viewOrder.invoiceNumber ? ` · ${viewOrder.invoiceNumber}` : ""}
+                          </span>
                         ) : (
                           <span className="text-slate-500">Chưa xuất VAT</span>
                         )}
@@ -785,6 +820,114 @@ export default function OrderDetailModal({
               </Section>
 
               <Section
+                icon={<Receipt className="h-3.5 w-3.5 text-rose-600" />}
+                title="Thông tin xuất hóa đơn"
+                extra={
+                  <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10.5px] font-bold text-rose-700">
+                    Tự động từ đơn hàng
+                  </span>
+                }
+              >
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                        viewOrder.customerType === "CORPORATE"
+                          ? "border-amber-200 bg-amber-50 text-amber-800"
+                          : "border-sky-200 bg-sky-50 text-sky-700"
+                      }`}
+                    >
+                      {viewOrder.customerType === "CORPORATE"
+                        ? "Doanh nghiệp · Hóa đơn GTGT"
+                        : "Khách lẻ · Hóa đơn bán hàng"}
+                    </span>
+                    <span
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                        viewOrder.vatIssued
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                          : "border-slate-200 bg-slate-50 text-slate-600"
+                      }`}
+                    >
+                      {viewOrder.vatIssued ? "Đã xuất hóa đơn" : "Chưa xuất hóa đơn"}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+                    <Field label="Số hóa đơn">
+                      {viewOrder.invoiceNumber ? (
+                        <span className="font-semibold text-slate-900">
+                          {viewOrder.invoiceNumber}
+                        </span>
+                      ) : (
+                        <span className="text-slate-500">
+                          Dự kiến:{" "}
+                          <strong className="font-semibold text-slate-700">
+                            BS-{viewOrder.orderCode}
+                          </strong>
+                        </span>
+                      )}
+                    </Field>
+                    <Field label="Ngày xuất hóa đơn">
+                      {viewOrder.vatIssued && viewOrder.invoiceIssuedAt ? (
+                        formatDateVN(viewOrder.invoiceIssuedAt)
+                      ) : viewOrder.vatIssued ? (
+                        "Đã xuất"
+                      ) : (
+                        <span className="text-slate-400">Chưa xuất</span>
+                      )}
+                    </Field>
+                    <Field label="Email nhận hóa đơn" className="sm:col-span-2">
+                      {viewOrder.customerEmail ? (
+                        <a
+                          href={`mailto:${viewOrder.customerEmail}`}
+                          className="inline-flex items-center gap-1.5 font-semibold text-rose-700 hover:underline"
+                        >
+                          <Mail className="h-3.5 w-3.5" />
+                          {viewOrder.customerEmail}
+                        </a>
+                      ) : (
+                        <span className="text-slate-400">Chưa có email</span>
+                      )}
+                    </Field>
+                    {viewOrder.customerType === "CORPORATE" ? (
+                      <>
+                        <Field label="Đơn vị mua hàng" className="sm:col-span-2">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-amber-900">
+                            <Building2 className="h-3.5 w-3.5 shrink-0" />
+                            {viewOrder.companyName || viewOrder.customerName || "—"}
+                          </span>
+                        </Field>
+                        <Field label="Mã số thuế">
+                          {viewOrder.taxCode || <span className="text-slate-400">—</span>}
+                        </Field>
+                        <Field label="Số hợp đồng">
+                          {viewOrder.contractNumber || (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </Field>
+                      </>
+                    ) : (
+                      <Field label="Người mua hàng" className="sm:col-span-2">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                          <User className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          {viewOrder.customerName || "—"}
+                        </span>
+                      </Field>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setInvoiceOpen(true)}
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-bold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100"
+                  >
+                    <Printer className="h-4 w-4" />
+                    Xem đầy đủ &amp; in hóa đơn
+                  </button>
+                </div>
+              </Section>
+
+              <Section
                 icon={<History className="h-3.5 w-3.5 text-rose-600" />}
                 title="Lịch sử thao tác"
                 extra={
@@ -885,6 +1028,17 @@ export default function OrderDetailModal({
           </div>
         </footer>
       </div>
+
+      {invoiceOpen && (
+        <OrderInvoiceModal
+          order={viewOrder}
+          onClose={() => setInvoiceOpen(false)}
+          onSaved={(updated) => {
+            setInvoiceOverride((prev) => ({ ...prev, ...updated }));
+            onOrderPatched?.(updated);
+          }}
+        />
+      )}
     </div>
   );
 }

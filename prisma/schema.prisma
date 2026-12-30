@@ -35,6 +35,7 @@ model Order {
   customerName String
   phone        String
   address      String?
+  customerEmail String?
   itemsSummary String
   notes        String?
 
@@ -44,6 +45,8 @@ model Order {
   contractNumber String?
   contractUrl    String?
   vatIssued      Boolean   @default(false)
+  invoiceNumber   String?
+  invoiceIssuedAt DateTime?
   paymentDueDate DateTime?
 
   // File logo PDF đính kèm theo từng đơn hàng (lưu trên ổ đĩa, tên file gốc lưu ở đây)

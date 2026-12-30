@@ -1515,6 +1515,7 @@ interface MappedWebsiteOrder {
   customerName: string;
   phone: string;
   address: string | null;
+  customerEmail: string | null;
   itemsSummary: string;
   itemsJson: string;
   sheetName: string;
@@ -1546,6 +1547,7 @@ function mapWebsiteDetailToOrder(
     customerName: detail.customerName || card.customerName || "Khách website",
     phone: detail.phone || card.phone || "",
     address: detail.address || card.address || null,
+    customerEmail: detail.email?.trim() || null,
     itemsSummary: detail.itemsSummary || `Đơn hàng website ${card.code}`,
     itemsJson: serializeOrderItems(detail.items),
     sheetName: "Khach_Le",
@@ -1716,6 +1718,23 @@ async function buildWebsiteItemsFromSummary(
  * Quét các đơn website cũ bị thiếu itemsJson / thiếu ảnh sản phẩm (kể cả đơn đã
  * ra khỏi 30 đơn mới nhất trên trang quản trị) và bổ sung chi tiết từ website.
  */
+const websiteDetailFailureGlobal = globalThis as unknown as {
+  __bsWebsiteDetailFailureCache?: Map<string, number>;
+};
+
+function getWebsiteDetailFailureCache() {
+  return (websiteDetailFailureGlobal.__bsWebsiteDetailFailureCache ??= new Map());
+}
+
+const websiteEmailProbeGlobal = globalThis as unknown as {
+  __bsWebsiteEmailProbeCache?: Map<string, number>;
+};
+
+/** Cache các đơn đã thử lấy email từ website nhưng khách không nhập email (tránh gọi lại mỗi lần sync) */
+function getWebsiteEmailProbeCache() {
+  return (websiteEmailProbeGlobal.__bsWebsiteEmailProbeCache ??= new Map());
+}
+
 async function backfillWebsiteOrderItems(cfg: WebsiteConfig): Promise<number> {
   const stale = await prisma.order.findMany({
     where: {
@@ -1725,48 +1744,100 @@ async function backfillWebsiteOrderItems(cfg: WebsiteConfig): Promise<number> {
         { itemsJson: "" },
         { itemsJson: "[]" },
         { itemsJson: { contains: '"imageUrl":null' } },
+        { customerEmail: null },
       ],
     },
-    select: { id: true, externalId: true, itemsSummary: true, itemsJson: true },
+    select: {
+      id: true,
+      externalId: true,
+      itemsSummary: true,
+      itemsJson: true,
+      customerEmail: true,
+    },
     orderBy: { createdAt: "desc" },
-    take: 20,
+    take: 80,
   });
   if (stale.length === 0) return 0;
 
   const origin = new URL(cfg.adminUrl).origin;
+  const failureCache = getWebsiteDetailFailureCache();
+  const probeCache = getWebsiteEmailProbeCache();
+  const DETAIL_FAILURE_TTL_MS = 30 * 60 * 1000;
+  const EMAIL_PROBE_TTL_MS = 6 * 60 * 60 * 1000;
+  const MAX_DETAIL_FETCHES_PER_RUN = 20;
+  let detailFetches = 0;
+  let processed = 0;
   let filled = 0;
+  const now = Date.now();
   for (const row of stale) {
-    if (!websiteItemsNeedEnrichment(row.itemsJson)) continue;
+    if (processed >= 20) break;
     const orderId = (row.externalId || "").slice(WEBSITE_EXTERNAL_ID_PREFIX.length);
     if (!orderId) continue;
+    const needItems = websiteItemsNeedEnrichment(row.itemsJson);
+    const emailProbedAt = probeCache.get(orderId);
+    const emailRecentlyProbed =
+      typeof emailProbedAt === "number" && now - emailProbedAt < EMAIL_PROBE_TTL_MS;
+    const needEmail = !row.customerEmail && !emailRecentlyProbed;
+    if (!needItems && !needEmail) continue;
+    if (!needItems && detailFetches >= MAX_DETAIL_FETCHES_PER_RUN) continue;
+    processed++;
     const existingItems = parseOrderItemsJson(row.itemsJson);
-    let nextItems: OrderItem[] | null = null;
-    try {
-      const detail = await fetchOrderDetail(cfg, orderId);
-      if (detail.items.length > 0) {
-        nextItems = mergeWebsiteItems(detail.items, existingItems);
+    let nextItems: OrderItem[] | null = needItems ? null : existingItems;
+    let detailEmail: string | null = null;
+
+    const failedAt = failureCache.get(orderId);
+    const detailRecentlyFailed =
+      typeof failedAt === "number" && now - failedAt < DETAIL_FAILURE_TTL_MS;
+    if (!detailRecentlyFailed && detailFetches < MAX_DETAIL_FETCHES_PER_RUN) {
+      detailFetches++;
+      try {
+        const detail = await fetchOrderDetail(cfg, orderId);
+        detailEmail = detail.email?.trim() || null;
+        if (needEmail) probeCache.set(orderId, now);
+        if (needItems && detail.items.length > 0) {
+          nextItems = mergeWebsiteItems(detail.items, existingItems);
+        }
+      } catch {
+        // Trang chi tiết đơn không còn trên website (đơn test bị xoá / lỗi 500)
+        // → thử lấy ảnh sản phẩm theo tên món bên dưới, tránh gọi lại liên tục.
+        failureCache.set(orderId, now);
       }
-    } catch {
-      // Trang chi tiết đơn không còn trên website (đơn test bị xoá / lỗi 500)
-      // → thử lấy ảnh sản phẩm theo tên món bên dưới.
     }
-    if (!nextItems) {
+    if (needItems && (!nextItems || nextItems.length === 0)) {
       const fallback = await buildWebsiteItemsFromSummary(row.itemsSummary, origin);
       if (fallback.some((it) => it.imageUrl)) {
         nextItems = mergeWebsiteItems(fallback, existingItems);
       }
     }
-    if (!nextItems || nextItems.length === 0) continue;
-    const serialized = serializeOrderItems(nextItems);
-    if (serialized === row.itemsJson) continue;
+
+    const nextEmail = detailEmail || row.customerEmail || null;
+    const nextItemsJson =
+      needItems && nextItems && nextItems.length > 0
+        ? serializeOrderItems(nextItems)
+        : row.itemsJson;
+    const itemsChanged = nextItemsJson !== row.itemsJson;
+    const emailChanged = (nextEmail || null) !== (row.customerEmail || null);
+    if (!itemsChanged && !emailChanged) continue;
+
     try {
-      await prisma.order.update({ where: { id: row.id }, data: { itemsJson: serialized } });
+      await prisma.order.update({
+        where: { id: row.id },
+        data: {
+          ...(itemsChanged ? { itemsJson: nextItemsJson } : {}),
+          ...(emailChanged ? { customerEmail: nextEmail } : {}),
+        },
+      });
       filled++;
     } catch (err) {
       console.warn(
-        `[website] Không cập nhật được ảnh sản phẩm cho đơn ${row.externalId}:`,
+        `[website] Không cập nhật được ảnh/email cho đơn ${row.externalId}:`,
         err instanceof Error ? err.message : err
       );
+    }
+  }
+  if (probeCache.size > 500) {
+    for (const [key, ts] of probeCache) {
+      if (now - ts >= EMAIL_PROBE_TTL_MS) probeCache.delete(key);
     }
   }
   return filled;
@@ -1825,6 +1896,7 @@ async function upsertWebsiteOrder(
         customerName: mapped.customerName,
         phone: mapped.phone,
         address: mapped.address,
+        customerEmail: mapped.customerEmail,
         itemsSummary: mapped.itemsSummary,
         itemsJson: mapped.itemsJson,
         notes: mapped.notes,
@@ -1861,6 +1933,7 @@ async function upsertWebsiteOrder(
 
   const nextAddress = mapped.address || existing.address;
   const nextItems = mapped.itemsSummary || existing.itemsSummary;
+  const nextEmail = mapped.customerEmail || existing.customerEmail || null;
   const fieldsChanged =
     existing.customerType !== mapped.customerType ||
     existing.source !== mapped.source ||
@@ -1872,6 +1945,7 @@ async function upsertWebsiteOrder(
     existing.customerName !== mapped.customerName ||
     existing.phone !== mapped.phone ||
     (existing.address || null) !== (nextAddress || null) ||
+    (existing.customerEmail || null) !== nextEmail ||
     existing.itemsSummary !== nextItems ||
     (existing.itemsJson ?? null) !== mapped.itemsJson ||
     existing.sheetName !== mapped.sheetName;
@@ -1896,6 +1970,7 @@ async function upsertWebsiteOrder(
       customerName: mapped.customerName,
       phone: mapped.phone,
       address: nextAddress,
+      customerEmail: nextEmail,
       itemsSummary: nextItems,
       itemsJson: mapped.itemsJson,
       sheetName: mapped.sheetName,
@@ -2053,7 +2128,7 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
     const durationMs = finishedAt.getTime() - startedAt;
     const extras = [
       failed ? `${failed} lỗi` : "",
-      itemsBackfilled > 0 ? `bổ sung ảnh ${itemsBackfilled} đơn cũ` : "",
+      itemsBackfilled > 0 ? `bổ sung chi tiết ${itemsBackfilled} đơn cũ` : "",
     ]
       .filter(Boolean)
       .join(", ");

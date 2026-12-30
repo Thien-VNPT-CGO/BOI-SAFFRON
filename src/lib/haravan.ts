@@ -999,6 +999,24 @@ export async function upsertOrderFromHaravan(
   const ship = order.shipping_address;
   const bill = order.billing_address;
   const cust = order.customer;
+  const orderAttrs = Array.isArray(order.note_attributes) ? order.note_attributes : [];
+  const attrValue = (pattern: RegExp): string | null => {
+    const hit = orderAttrs.find((a) => a && pattern.test(String(a.name || "").trim()));
+    const value = hit?.value ? String(hit.value).trim() : "";
+    return value || null;
+  };
+  const taxCodeFromAttrs = attrValue(/mã số thuế|ma so thue|^mst$/i);
+  const companyFromAttrs = attrValue(/tên công ty|cong ty|company/i);
+  const emailFromAttrs = attrValue(/^email$/i);
+  const resolvedCompanyName = companyName || companyFromAttrs || null;
+  const customerEmail =
+    (
+      order.email ||
+      cust?.email ||
+      (bill as { email?: string | null } | null | undefined)?.email ||
+      emailFromAttrs ||
+      ""
+    ).trim() || null;
 
   const customerName =
     ship?.name?.trim() ||
@@ -1067,10 +1085,11 @@ export async function upsertOrderFromHaravan(
           customerName,
           phone,
           address: address || existing.address,
+          customerEmail: customerEmail || existing.customerEmail,
           itemsSummary,
           itemsJson,
           notes: order.note || existing.notes,
-          companyName: companyName || existing.companyName,
+          companyName: resolvedCompanyName || existing.companyName,
           deliveryDate: parsedDeliveryDate || existing.deliveryDate,
           sheetName,
           syncStatus: "PENDING",
@@ -1099,10 +1118,12 @@ export async function upsertOrderFromHaravan(
           customerName,
           phone,
           address: address || null,
+          customerEmail,
           itemsSummary,
           itemsJson,
           notes: order.note || null,
-          companyName,
+          companyName: resolvedCompanyName,
+          taxCode: taxCodeFromAttrs || null,
           sheetName,
           syncStatus: "PENDING",
           logs: {

@@ -100,7 +100,69 @@ export async function PATCH(
     const nextNotes =
       body.notes !== undefined ? String(body.notes ?? "").trim() || null : existing.notes;
 
+    // Thông tin xuất hóa đơn: trạng thái xuất, số hóa đơn, ngày xuất, email nhận hóa đơn.
+    const nextVatIssued =
+      body.vatIssued !== undefined ? Boolean(body.vatIssued) : existing.vatIssued;
+    const nextInvoiceNumber =
+      body.invoiceNumber !== undefined
+        ? String(body.invoiceNumber ?? "").trim() || null
+        : existing.invoiceNumber;
+    let nextInvoiceIssuedAt = existing.invoiceIssuedAt;
+    if (body.invoiceIssuedAt !== undefined) {
+      if (body.invoiceIssuedAt) {
+        const parsedDate = new Date(body.invoiceIssuedAt);
+        nextInvoiceIssuedAt = isNaN(parsedDate.getTime()) ? existing.invoiceIssuedAt : parsedDate;
+      } else {
+        nextInvoiceIssuedAt = null;
+      }
+    }
+    if (nextVatIssued && !nextInvoiceIssuedAt) nextInvoiceIssuedAt = new Date();
+    if (!nextVatIssued) nextInvoiceIssuedAt = null;
+    const nextCustomerEmail =
+      body.customerEmail !== undefined
+        ? String(body.customerEmail ?? "").trim() || null
+        : existing.customerEmail;
+
+    const invoiceKeys = ["vatIssued", "invoiceNumber", "invoiceIssuedAt", "customerEmail"];
+    const onlyInvoiceMetaUpdate =
+      Object.keys(body).length > 0 &&
+      Object.keys(body).every((key) =>
+        ["invoiceNumber", "invoiceIssuedAt", "customerEmail"].includes(key)
+      );
+    const onlyInvoiceUpdate =
+      Object.keys(body).length > 0 &&
+      Object.keys(body).every((key) => invoiceKeys.includes(key));
+
     const changes: string[] = [];
+    if (nextVatIssued !== existing.vatIssued) {
+      changes.push(
+        `Trạng thái xuất hóa đơn: ${existing.vatIssued ? "Đã xuất" : "Chưa xuất"} → ${
+          nextVatIssued ? "Đã xuất" : "Chưa xuất"
+        }`
+      );
+    }
+    if (nextInvoiceNumber !== existing.invoiceNumber) {
+      changes.push(
+        nextInvoiceNumber ? `Số hóa đơn: ${nextInvoiceNumber}` : "Xóa số hóa đơn"
+      );
+    }
+    if (
+      (nextInvoiceIssuedAt ? nextInvoiceIssuedAt.getTime() : null) !==
+      (existing.invoiceIssuedAt ? existing.invoiceIssuedAt.getTime() : null)
+    ) {
+      changes.push(
+        nextInvoiceIssuedAt
+          ? `Ngày xuất hóa đơn: ${nextInvoiceIssuedAt.toISOString().slice(0, 10)}`
+          : "Xóa ngày xuất hóa đơn"
+      );
+    }
+    if (nextCustomerEmail !== existing.customerEmail) {
+      changes.push(
+        nextCustomerEmail
+          ? `Email nhận hóa đơn: ${nextCustomerEmail}`
+          : "Xóa email nhận hóa đơn"
+      );
+    }
     if (body.paymentStatus && body.paymentStatus !== existing.paymentStatus) {
       changes.push(`TT thanh toán: ${existing.paymentStatus} → ${body.paymentStatus}`);
     }
@@ -173,12 +235,15 @@ export async function PATCH(
             : existing.paymentDueDate,
         deliveryNote: body.deliveryNote !== undefined ? body.deliveryNote : existing.deliveryNote,
         notes: nextNotes,
+        customerEmail: nextCustomerEmail,
         paymentStatus: nextPaymentStatus,
         orderStatus: body.orderStatus ?? existing.orderStatus,
         totalAmount,
         depositAmount,
         remainingAmount,
-        vatIssued: body.vatIssued !== undefined ? Boolean(body.vatIssued) : existing.vatIssued,
+        vatIssued: nextVatIssued,
+        invoiceNumber: nextInvoiceNumber,
+        invoiceIssuedAt: nextInvoiceIssuedAt,
         checkedAt,
         checkedById,
         checkedByName,
@@ -186,11 +251,14 @@ export async function PATCH(
         fakeMarkedAt,
         fakeMarkedById,
         fakeMarkedByName,
-        syncStatus: onlyCheckToggle ? existing.syncStatus : "PENDING",
+        syncStatus: onlyCheckToggle || onlyInvoiceMetaUpdate ? existing.syncStatus : "PENDING",
         logs: changes.length
           ? {
               create: {
-                action: fakeAction ?? checkAction ?? "UPDATED",
+                action:
+                  fakeAction ??
+                  checkAction ??
+                  (onlyInvoiceUpdate ? "INVOICE_UPDATED" : "UPDATED"),
                 detail: changes.join(" | "),
                 actor: auth.user.username,
               },
@@ -203,9 +271,9 @@ export async function PATCH(
     // để bảng đơn và báo cáo doanh thu ở mọi trình duyệt cập nhật tức thì.
     notifyOrdersChanged("order-updated");
 
-    // Thao tác xác nhận kiểm tra chỉ lưu nội bộ (không có cột trên Google Sheet)
-    // → trả về ngay, không gọi API Google Sheet để thao tác tức thì.
-    if (onlyCheckToggle) {
+    // Thao tác xác nhận kiểm tra / cập nhật số hóa đơn, ngày xuất, email nhận hóa đơn
+    // chỉ lưu nội bộ (không có cột trên Google Sheet) → trả về ngay, không gọi API Google Sheet.
+    if (onlyCheckToggle || onlyInvoiceMetaUpdate) {
       return NextResponse.json({ order: updated });
     }
 
