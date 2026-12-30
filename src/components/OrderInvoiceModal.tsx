@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Building2,
@@ -16,10 +16,12 @@ import {
   Receipt,
   RotateCcw,
   Save,
+  Search,
   User,
   X,
 } from "lucide-react";
 import type { SerializedOrder } from "@/components/OrdersDashboard";
+import type { TaxLookupCandidate } from "@/lib/tax-lookup";
 import {
   buildInvoiceData,
   formatInvoiceMoney,
@@ -327,6 +329,13 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
+  // Tra cứu MST tự động theo tên công ty
+  const [taxLookupLoading, setTaxLookupLoading] = useState(false);
+  const [taxCandidates, setTaxCandidates] = useState<TaxLookupCandidate[]>([]);
+  const [taxLookupMessage, setTaxLookupMessage] = useState<string | null>(null);
+  const [taxLookupError, setTaxLookupError] = useState<string | null>(null);
+  const lastAutoLookupRef = useRef<string | null>(null);
+  const taxLookupInFlightRef = useRef(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -436,8 +445,93 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
     setPhone(order.phone || "");
     setEmail(order.customerEmail || "");
     setAddress(order.address || "");
+    setTaxCandidates([]);
+    setTaxLookupMessage(null);
+    setTaxLookupError(null);
+    lastAutoLookupRef.current = null;
     setSavedMessage("Đã khôi phục toàn bộ thông tin bên mua theo dữ liệu tự động từ đơn hàng.");
     setError(null);
+  }
+
+  function applyTaxCandidate(candidate: TaxLookupCandidate) {
+    setTaxCode(candidate.taxCode);
+    // Chỉ tự điền địa chỉ khi ô địa chỉ đang trống hoặc vẫn đang dùng địa chỉ tự động của đơn
+    setAddress((prev) => {
+      const cur = prev.trim();
+      if ((!cur || cur === autoAddress) && candidate.address) return candidate.address;
+      return prev;
+    });
+    setTaxCandidates([]);
+    setTaxLookupError(null);
+    setTaxLookupMessage(
+      `Đã điền mã số thuế ${candidate.taxCode} – ${candidate.name}${
+        candidate.status ? ` (${candidate.status})` : ""
+      }.`
+    );
+  }
+
+  async function runTaxLookup(force = false) {
+    const name = buyerName.trim();
+    if (name.length < 2) {
+      if (force) {
+        setTaxLookupError("Vui lòng nhập tên công ty trước khi tra mã số thuế.");
+        setTaxLookupMessage(null);
+      }
+      return;
+    }
+    const lookupKey = name.toLowerCase();
+    if (!force && lastAutoLookupRef.current === lookupKey) return;
+    if (taxLookupInFlightRef.current) return;
+    lastAutoLookupRef.current = lookupKey;
+    taxLookupInFlightRef.current = true;
+
+    setTaxLookupLoading(true);
+    setTaxLookupError(null);
+    setTaxLookupMessage(null);
+    setTaxCandidates([]);
+    try {
+      const res = await fetch(`/api/tax-lookup?name=${encodeURIComponent(name)}`, {
+        method: "GET",
+        cache: "no-store",
+      });
+      if (res.status === 401) {
+        window.location.assign("/login");
+        return;
+      }
+      const body = (await res.json().catch(() => ({}))) as {
+        results?: TaxLookupCandidate[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(body.error || "Không thể tra cứu mã số thuế lúc này.");
+      }
+      const results = body.results || [];
+      if (results.length === 0) {
+        setTaxCandidates([]);
+        setTaxLookupMessage(
+          "Không tìm thấy mã số thuế phù hợp với tên công ty này. Bạn có thể kiểm tra lại tên hoặc nhập MST thủ công."
+        );
+        return;
+      }
+      const [top, second] = results;
+      const clearlyBest = results.length === 1 || top.score - (second?.score ?? 0) >= 0.15;
+      if (clearlyBest && top.score >= 0.85) {
+        applyTaxCandidate(top);
+      } else {
+        setTaxCandidates(results);
+        setTaxLookupMessage(
+          `Tìm thấy ${results.length} doanh nghiệp phù hợp — chọn đúng đơn vị bên dưới để điền mã số thuế.`
+        );
+      }
+    } catch (err) {
+      lastAutoLookupRef.current = null;
+      setTaxLookupError(
+        err instanceof Error ? err.message : "Không thể tra cứu mã số thuế lúc này."
+      );
+    } finally {
+      taxLookupInFlightRef.current = false;
+      setTaxLookupLoading(false);
+    }
   }
 
   async function handleSave() {
@@ -698,30 +792,105 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
                   type="text"
                   value={buyerName}
                   onChange={(e) => setBuyerName(e.target.value)}
+                  onBlur={() => {
+                    if (buyerType === "CORPORATE" && !taxCode.trim()) void runTaxLookup(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && buyerType === "CORPORATE") {
+                      e.preventDefault();
+                      void runTaxLookup(true);
+                    }
+                  }}
                   placeholder={
                     buyerType === "CORPORATE" ? "Tên công ty / doanh nghiệp" : "Họ tên khách hàng"
                   }
                   className={inputCls}
                 />
+                {buyerType === "CORPORATE" && (
+                  <span className="mt-1 block text-[10.5px] leading-snug text-slate-400">
+                    Nhập tên công ty rồi bấm “Tra MST” (hoặc rời ô) để tự điền mã số thuế.
+                  </span>
+                )}
               </label>
 
               {buyerType === "CORPORATE" && (
                 <>
-                  <label className="block">
+                  <div className="block">
                     <span className={labelCls}>
                       <span>Mã số thuế</span>
                       <span className={fieldBadge(manualTax)}>
                         {manualTax ? "Nhập tay" : "Tự động"}
                       </span>
                     </span>
-                    <input
-                      type="text"
-                      value={taxCode}
-                      onChange={(e) => setTaxCode(e.target.value)}
-                      placeholder="VD: 0312345678"
-                      className={inputCls}
-                    />
-                  </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={taxCode}
+                        onChange={(e) => setTaxCode(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void runTaxLookup(true);
+                          }
+                        }}
+                        placeholder="VD: 0312345678"
+                        className={inputCls}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void runTaxLookup(true)}
+                        disabled={taxLookupLoading || buyerName.trim().length < 2}
+                        title="Tra mã số thuế theo tên công ty"
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-xs font-bold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {taxLookupLoading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Search className="h-3.5 w-3.5" />
+                        )}
+                        {taxLookupLoading ? "Đang tra..." : "Tra MST"}
+                      </button>
+                    </div>
+                    {taxLookupError && (
+                      <p className="mt-1.5 flex items-start gap-1 rounded-md bg-rose-50 px-2 py-1.5 text-[11px] font-medium text-rose-700">
+                        <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                        {taxLookupError}
+                      </p>
+                    )}
+                    {!taxLookupError && taxLookupMessage && (
+                      <p
+                        className={`mt-1.5 text-[11px] font-medium ${
+                          taxCandidates.length > 0 || taxLookupMessage.startsWith("Không tìm thấy")
+                            ? "text-amber-800"
+                            : "text-emerald-700"
+                        }`}
+                      >
+                        {taxLookupMessage}
+                      </p>
+                    )}
+                    {taxCandidates.length > 0 && (
+                      <div className="mt-1.5 max-h-56 space-y-1 overflow-y-auto rounded-lg border border-amber-200 bg-amber-50/40 p-1.5">
+                        {taxCandidates.map((c) => (
+                          <button
+                            key={c.taxCode}
+                            type="button"
+                            onClick={() => applyTaxCandidate(c)}
+                            className="block w-full cursor-pointer rounded-md border border-transparent bg-white px-2.5 py-1.5 text-left transition hover:border-amber-300 hover:bg-amber-50"
+                          >
+                            <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px]">
+                              <strong className="font-bold text-rose-700">{c.taxCode}</strong>
+                              <span className="font-semibold text-slate-800">{c.name}</span>
+                            </span>
+                            {(c.address || c.status) && (
+                              <span className="mt-0.5 block text-[10.5px] leading-snug text-slate-500">
+                                {[c.address, c.status].filter(Boolean).join(" · ")}
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <label className="block">
                     <span className={labelCls}>
                       <span>Số hợp đồng</span>
