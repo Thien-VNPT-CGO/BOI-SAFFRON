@@ -3,7 +3,12 @@ import type { Order } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { syncOrderToGoogleSheet } from "@/lib/google-sheets";
 import { notifyOrdersChanged } from "@/lib/order-events";
-import { serializeOrderItems } from "@/lib/order-items";
+import {
+  parseItemsSummaryFallback,
+  parseOrderItemsJson,
+  serializeOrderItems,
+  type OrderItem,
+} from "@/lib/order-items";
 
 /* ============================================================================
  *  KẾT NỐI WEBSITE QUẢN TRỊ BOISAFFRON.VN (REALTIME POLLING)
@@ -59,6 +64,8 @@ export interface WebsiteLastSyncState {
   unchanged: number;
   skipped: number;
   failed: number;
+  /** Số đơn cũ được bổ sung lại ảnh/chi tiết sản phẩm trong lần đồng bộ này */
+  itemsBackfilled?: number;
   totalOrders: number | null;
   durationMs: number;
 }
@@ -134,6 +141,7 @@ export interface WebsiteSyncResult {
   unchanged: number;
   skipped: number;
   failed: number;
+  itemsBackfilled?: number;
   totalOrders: number | null;
   durationMs: number;
   finishedAt: string;
@@ -804,6 +812,7 @@ export async function getWebsiteLastSyncState(): Promise<WebsiteLastSyncState | 
       unchanged: Number(parsed.unchanged) || 0,
       skipped: Number(parsed.skipped) || 0,
       failed: Number(parsed.failed) || 0,
+      itemsBackfilled: Number(parsed.itemsBackfilled) || 0,
       totalOrders:
         parsed.totalOrders === null || parsed.totalOrders === undefined
           ? null
@@ -1546,6 +1555,223 @@ function mapWebsiteDetailToOrder(
   };
 }
 
+/* ============================================================================
+ *  BỔ SUNG ẢNH / CHI TIẾT SẢN PHẨM CHO ĐƠN WEBSITE CŨ
+ *  - Đơn nhập trước khi có itemsJson (hoặc thiếu ảnh) sẽ được tải lại trang chi tiết.
+ *  - Nếu đơn không còn trên website (trang chi tiết lỗi 404/500) thì lấy ảnh đại diện
+ *    từ trang sản phẩm (og:image) theo tên món để popup vẫn có hình ảnh.
+ * ========================================================================== */
+
+function websiteItemsNeedEnrichment(itemsJson: string | null | undefined): boolean {
+  const items = parseOrderItemsJson(itemsJson);
+  if (items.length === 0) return true;
+  return items.some((item) => !item.imageUrl);
+}
+
+interface WebsiteProductLookupResult {
+  imageUrl: string | null;
+  productUrl: string | null;
+}
+
+const websiteLookupGlobal = globalThis as unknown as {
+  __bsWebsiteProductLookupCache?: Map<
+    string,
+    { value: WebsiteProductLookupResult | null; fetchedAt: number }
+  >;
+};
+
+function getWebsiteProductLookupCache() {
+  return (websiteLookupGlobal.__bsWebsiteProductLookupCache ??= new Map());
+}
+
+function toProductSlug(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+async function lookupWebsiteProductImage(
+  origin: string,
+  productName: string
+): Promise<WebsiteProductLookupResult | null> {
+  const candidates: string[] = [];
+  const fullSlug = toProductSlug(productName);
+  if (fullSlug) candidates.push(fullSlug);
+  // Tên set trên website có dạng "THE GOLDEN GIFT (Xoài nhúng ...)" → slug là "the-golden-gift"
+  const parenIdx = productName.indexOf(" (");
+  if (parenIdx > 0) {
+    const baseSlug = toProductSlug(productName.slice(0, parenIdx));
+    if (baseSlug && !candidates.includes(baseSlug)) candidates.push(baseSlug);
+  }
+  if (candidates.length === 0) return null;
+
+  const cache = getWebsiteProductLookupCache();
+  const TTL_MS = 30 * 60 * 1000;
+  for (const slug of candidates.slice(0, 2)) {
+    const key = `${origin}|${slug}`;
+    const cached = cache.get(key);
+    if (cached && Date.now() - cached.fetchedAt < TTL_MS) {
+      if (cached.value) return cached.value;
+      continue;
+    }
+    let value: WebsiteProductLookupResult | null = null;
+    try {
+      const res = await fetch(`${origin}/${slug}.html`, {
+        headers: {
+          "User-Agent": BROWSER_USER_AGENT,
+          Accept: "text/html,application/xhtml+xml",
+          "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
+        },
+        redirect: "follow",
+      });
+      // Website chuyển hướng slug không tồn tại về trang chủ (vẫn trả 200 + ảnh og mặc định)
+      // → chỉ nhận trang sản phẩm thật có đường dẫn kết thúc bằng /<slug>.html.
+      const finalPath = (() => {
+        try {
+          return new URL(res.url || `${origin}/${slug}.html`).pathname.toLowerCase();
+        } catch {
+          return "";
+        }
+      })();
+      const isProductPage = res.ok && finalPath.endsWith(`/${slug.toLowerCase()}.html`);
+      if (isProductPage) {
+        const html = await res.text();
+        const ogMatch =
+          html.match(/<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i) ??
+          html.match(/<meta[^>]*content=["']([^"']+)["'][^>]*property=["']og:image["']/i);
+        const rawOg = ogMatch?.[1]?.trim();
+        if (rawOg && !/^data:/i.test(rawOg) && !/(social-boi|logo)/i.test(rawOg)) {
+          try {
+            value = {
+              imageUrl: new URL(rawOg, `${origin}/`).toString(),
+              productUrl: `${origin}/${slug}.html`,
+            };
+          } catch {
+            value = null;
+          }
+        }
+        if (!value) {
+          const imgMatches = [...html.matchAll(/<img[^>]+(?:data-src|src)=["']([^"']+)["'][^>]*>/gi)];
+          for (const m of imgMatches) {
+            const raw = (m[1] || "").trim();
+            if (!raw || /^data:/i.test(raw) || /logo/i.test(raw)) continue;
+            try {
+              value = {
+                imageUrl: new URL(raw, `${origin}/`).toString(),
+                productUrl: `${origin}/${slug}.html`,
+              };
+              break;
+            } catch {
+              // thử ảnh kế tiếp
+            }
+          }
+        }
+      }
+    } catch {
+      value = null;
+    }
+    cache.set(key, { value, fetchedAt: Date.now() });
+    if (value) return value;
+  }
+  return null;
+}
+
+function mergeWebsiteItems(fresh: OrderItem[], existing: OrderItem[]): OrderItem[] {
+  const existingByName = new Map(existing.map((it) => [it.name.trim().toLowerCase(), it]));
+  return fresh.map((item, idx) => {
+    const prev = existingByName.get(item.name.trim().toLowerCase()) ?? existing[idx];
+    if (!prev) return item;
+    return {
+      ...item,
+      price: item.price > 0 ? item.price : prev.price,
+      imageUrl: item.imageUrl || prev.imageUrl || null,
+      productUrl: item.productUrl || prev.productUrl || null,
+    };
+  });
+}
+
+async function buildWebsiteItemsFromSummary(
+  summary: string | null | undefined,
+  origin: string
+): Promise<OrderItem[]> {
+  const parts = parseItemsSummaryFallback(summary);
+  const items: OrderItem[] = [];
+  for (const part of parts) {
+    const found = await lookupWebsiteProductImage(origin, part.name);
+    items.push({
+      ...part,
+      imageUrl: found?.imageUrl ?? part.imageUrl,
+      productUrl: found?.productUrl ?? part.productUrl ?? null,
+    });
+  }
+  return items;
+}
+
+/**
+ * Quét các đơn website cũ bị thiếu itemsJson / thiếu ảnh sản phẩm (kể cả đơn đã
+ * ra khỏi 30 đơn mới nhất trên trang quản trị) và bổ sung chi tiết từ website.
+ */
+async function backfillWebsiteOrderItems(cfg: WebsiteConfig): Promise<number> {
+  const stale = await prisma.order.findMany({
+    where: {
+      externalId: { startsWith: WEBSITE_EXTERNAL_ID_PREFIX },
+      OR: [
+        { itemsJson: null },
+        { itemsJson: "" },
+        { itemsJson: "[]" },
+        { itemsJson: { contains: '"imageUrl":null' } },
+      ],
+    },
+    select: { id: true, externalId: true, itemsSummary: true, itemsJson: true },
+    orderBy: { createdAt: "desc" },
+    take: 20,
+  });
+  if (stale.length === 0) return 0;
+
+  const origin = new URL(cfg.adminUrl).origin;
+  let filled = 0;
+  for (const row of stale) {
+    if (!websiteItemsNeedEnrichment(row.itemsJson)) continue;
+    const orderId = (row.externalId || "").slice(WEBSITE_EXTERNAL_ID_PREFIX.length);
+    if (!orderId) continue;
+    const existingItems = parseOrderItemsJson(row.itemsJson);
+    let nextItems: OrderItem[] | null = null;
+    try {
+      const detail = await fetchOrderDetail(cfg, orderId);
+      if (detail.items.length > 0) {
+        nextItems = mergeWebsiteItems(detail.items, existingItems);
+      }
+    } catch {
+      // Trang chi tiết đơn không còn trên website (đơn test bị xoá / lỗi 500)
+      // → thử lấy ảnh sản phẩm theo tên món bên dưới.
+    }
+    if (!nextItems) {
+      const fallback = await buildWebsiteItemsFromSummary(row.itemsSummary, origin);
+      if (fallback.some((it) => it.imageUrl)) {
+        nextItems = mergeWebsiteItems(fallback, existingItems);
+      }
+    }
+    if (!nextItems || nextItems.length === 0) continue;
+    const serialized = serializeOrderItems(nextItems);
+    if (serialized === row.itemsJson) continue;
+    try {
+      await prisma.order.update({ where: { id: row.id }, data: { itemsJson: serialized } });
+      filled++;
+    } catch (err) {
+      console.warn(
+        `[website] Không cập nhật được ảnh sản phẩm cho đơn ${row.externalId}:`,
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+  return filled;
+}
+
 function cardToSnapshot(card: WebsiteOrderCard): WebsiteCardSnapshot {
   return {
     code: card.code,
@@ -1716,6 +1942,7 @@ function emptyLastState(): WebsiteLastSyncState {
     unchanged: 0,
     skipped: 0,
     failed: 0,
+    itemsBackfilled: 0,
     totalOrders: null,
     durationMs: 0,
   };
@@ -1775,7 +2002,8 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
         existing &&
         prevSnapshot &&
         cardSnapshotsEqual(prevSnapshot.card, cardSnapshot) &&
-        existing.itemsJson !== null
+        existing.itemsJson !== null &&
+        !websiteItemsNeedEnrichment(existing.itemsJson)
       ) {
         unchanged++;
         continue;
@@ -1809,11 +2037,29 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
 
     await writeSnapshots(snapshots);
 
+    // Bổ sung ảnh/chi tiết sản phẩm cho các đơn website cũ còn thiếu (kể cả đơn đã
+    // ra khỏi 30 đơn mới nhất hoặc không còn trang chi tiết trên website).
+    let itemsBackfilled = 0;
+    try {
+      itemsBackfilled = await backfillWebsiteOrderItems(cfg);
+    } catch (err) {
+      console.warn(
+        "[website] Không bổ sung được chi tiết sản phẩm cho đơn cũ:",
+        err instanceof Error ? err.message : err
+      );
+    }
+
     const finishedAt = new Date();
     const durationMs = finishedAt.getTime() - startedAt;
+    const extras = [
+      failed ? `${failed} lỗi` : "",
+      itemsBackfilled > 0 ? `bổ sung ảnh ${itemsBackfilled} đơn cũ` : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
     const message = `Đã kiểm tra ${cards.length} đơn mới nhất: ${created} đơn mới, ${updated} cập nhật, ${unchanged} không đổi${
       skipped ? `, ${skipped} bỏ qua` : ""
-    }${failed ? `, ${failed} lỗi` : ""}.`;
+    }${extras ? `, ${extras}` : ""}.`;
 
     const state: WebsiteLastSyncState = {
       lastAttemptAt: new Date(startedAt).toISOString(),
@@ -1826,6 +2072,7 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
       unchanged,
       skipped,
       failed,
+      itemsBackfilled,
       totalOrders: list.totalOrders,
       durationMs,
     };
@@ -1833,7 +2080,7 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
 
     // Có đơn mới hoặc đơn đổi trạng thái → báo ngay tới mọi trình duyệt đang mở app
     // để bảng đơn và báo cáo doanh thu cập nhật tức thì.
-    if (created > 0 || updated > 0) {
+    if (created > 0 || updated > 0 || itemsBackfilled > 0) {
       notifyOrdersChanged("website-sync");
     }
 
@@ -1849,6 +2096,7 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
       unchanged,
       skipped,
       failed,
+      itemsBackfilled,
       totalOrders: list.totalOrders,
       durationMs,
       finishedAt: finishedAt.toISOString(),
@@ -1868,6 +2116,7 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
       unchanged: 0,
       skipped: 0,
       failed: 0,
+      itemsBackfilled: 0,
       durationMs: finishedAt.getTime() - startedAt,
     };
     await writeLastSyncState(failedState);
