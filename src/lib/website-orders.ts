@@ -3,6 +3,7 @@ import type { Order } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { syncOrderToGoogleSheet } from "@/lib/google-sheets";
 import { notifyOrdersChanged } from "@/lib/order-events";
+import { serializeOrderItems } from "@/lib/order-items";
 
 /* ============================================================================
  *  KẾT NỐI WEBSITE QUẢN TRỊ BOISAFFRON.VN (REALTIME POLLING)
@@ -96,6 +97,10 @@ export interface WebsiteOrderItem {
   name: string;
   quantity: number;
   price: number;
+  /** Ảnh sản phẩm lấy từ trang chi tiết đơn hàng trên website (nếu có) */
+  imageUrl: string | null;
+  /** Link sản phẩm trên website (nếu có) */
+  productUrl?: string | null;
 }
 
 export interface WebsiteOrderDetail {
@@ -580,7 +585,44 @@ export function parseWebsiteOrderDetail(html: string): WebsiteOrderDetail {
     const qtyMatch = qtyText.match(/(\d+)/);
     const quantity = qtyMatch ? Math.max(1, Number(qtyMatch[1])) : 1;
     const price = parseMoney(innerByClasses(block.inner, "div", ["price"])) ?? 0;
-    items.push({ name, quantity, price });
+
+    // Ảnh sản phẩm: ưu tiên ảnh trong khối tên sản phẩm, sau đó tới toàn bộ khối sản phẩm
+    const imgEl =
+      findElements(linkHtml, "img", () => true)[0] ??
+      findElements(block.inner, "img", () => true)[0] ??
+      null;
+    // Ưu tiên ảnh thật trong data-src (lazy-load) trước, bỏ qua ảnh placeholder dạng data:
+    const imgCandidates = imgEl
+      ? [
+          getAttr(imgEl.open, "data-src"),
+          getAttr(imgEl.open, "data-original"),
+          getAttr(imgEl.open, "data-lazy-src"),
+          getAttr(imgEl.open, "src"),
+        ]
+      : [];
+    const rawImg =
+      imgCandidates.find((v) => v && v.trim() && !/^data:/i.test(v.trim())) ?? null;
+    let imageUrl: string | null = null;
+    if (rawImg) {
+      try {
+        imageUrl = new URL(rawImg.trim(), "https://boisaffron.vn/").toString();
+      } catch {
+        imageUrl = null;
+      }
+    }
+
+    let productUrl: string | null = null;
+    const anchorEl = findElements(linkHtml, "a", (open) => Boolean(getAttr(open, "href")))[0];
+    const rawHref = anchorEl ? getAttr(anchorEl.open, "href") : null;
+    if (rawHref && !/^(javascript:|#)/i.test(rawHref.trim())) {
+      try {
+        productUrl = new URL(rawHref.trim(), "https://boisaffron.vn/").toString();
+      } catch {
+        productUrl = null;
+      }
+    }
+
+    items.push({ name, quantity, price, imageUrl, productUrl });
   }
   const itemsSummary = items
     .map((item) => `${item.quantity}x ${item.name}`)
@@ -1465,6 +1507,7 @@ interface MappedWebsiteOrder {
   phone: string;
   address: string | null;
   itemsSummary: string;
+  itemsJson: string;
   sheetName: string;
   notes: string | null;
   orderDate: Date | null;
@@ -1495,6 +1538,7 @@ function mapWebsiteDetailToOrder(
     phone: detail.phone || card.phone || "",
     address: detail.address || card.address || null,
     itemsSummary: detail.itemsSummary || `Đơn hàng website ${card.code}`,
+    itemsJson: serializeOrderItems(detail.items),
     sheetName: "Khach_Le",
     notes: detail.note || null,
     orderDate: detail.orderDate,
@@ -1556,6 +1600,7 @@ async function upsertWebsiteOrder(
         phone: mapped.phone,
         address: mapped.address,
         itemsSummary: mapped.itemsSummary,
+        itemsJson: mapped.itemsJson,
         notes: mapped.notes,
         sheetName: mapped.sheetName,
         syncStatus: "PENDING",
@@ -1602,6 +1647,7 @@ async function upsertWebsiteOrder(
     existing.phone !== mapped.phone ||
     (existing.address || null) !== (nextAddress || null) ||
     existing.itemsSummary !== nextItems ||
+    (existing.itemsJson ?? null) !== mapped.itemsJson ||
     existing.sheetName !== mapped.sheetName;
 
   if (!fieldsChanged) {
@@ -1625,6 +1671,7 @@ async function upsertWebsiteOrder(
       phone: mapped.phone,
       address: nextAddress,
       itemsSummary: nextItems,
+      itemsJson: mapped.itemsJson,
       sheetName: mapped.sheetName,
       syncStatus: "PENDING",
       logs: {
@@ -1721,7 +1768,15 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
       const prevSnapshot = snapshots[card.id];
       const cardSnapshot = cardToSnapshot(card);
 
-      if (existing && prevSnapshot && cardSnapshotsEqual(prevSnapshot.card, cardSnapshot)) {
+      // Đơn đã có đủ chi tiết sản phẩm (itemsJson) và thẻ đơn không đổi → bỏ qua.
+      // Nếu đơn cũ chưa có itemsJson (trước khi nâng cấp) thì vẫn tải trang chi tiết
+      // 1 lần để bổ sung ảnh sản phẩm / đơn giá cho popup chi tiết đơn hàng.
+      if (
+        existing &&
+        prevSnapshot &&
+        cardSnapshotsEqual(prevSnapshot.card, cardSnapshot) &&
+        existing.itemsJson !== null
+      ) {
         unchanged++;
         continue;
       }

@@ -474,9 +474,10 @@ function tabKindOf(order: Pick<Order, "customerType">): SheetTabKind {
 }
 
 function tabKindWhere(kind: SheetTabKind): Prisma.OrderWhereInput {
+  // Đơn ảo bị loại khỏi Google Sheet (chỉ lưu trong tab "Danh sách đơn ảo" của ứng dụng).
   return kind === "CORPORATE"
-    ? { customerType: "CORPORATE" }
-    : { customerType: { not: "CORPORATE" } };
+    ? { customerType: "CORPORATE", isFake: false }
+    : { customerType: { not: "CORPORATE" }, isFake: false };
 }
 
 function tabConfigForKind(cfg: GoogleSheetsConfig, kind: SheetTabKind) {
@@ -684,7 +685,8 @@ async function syncOrderToGoogleSheetUnlocked(
     });
     const rewrite = await rewriteTabRows(sheets, cfg, spec, tabOrders, logoBaseUrl);
     await persistSheetOrdering(targetTab, tabOrders, rewrite.rowIndexById, {
-      forceSyncedOrderId: order.id,
+      // Đơn ảo không có dòng trên Sheet → không đánh dấu SYNCED cho chính nó
+      forceSyncedOrderId: order.isFake ? undefined : order.id,
       now,
     });
     const finalRowNumber = rewrite.rowIndexById.get(order.id) ?? 0;
@@ -822,7 +824,7 @@ async function syncAllOrdersToGoogleSheetUnlocked(onlyPending = false): Promise<
     layoutCache.set(cacheKey(cfg), Date.now());
 
     orders = await prisma.order.findMany({
-      where: onlyPending ? { syncStatus: { not: "SYNCED" } } : undefined,
+      where: onlyPending ? { syncStatus: { not: "SYNCED" }, isFake: false } : { isFake: false },
       orderBy: SHEET_ORDER_BY,
     });
 

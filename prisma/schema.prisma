@@ -51,6 +51,22 @@ model Order {
   logoFileSize   Int?
   logoUploadedAt DateTime?
 
+  // Chi tiết sản phẩm trong đơn (JSON: [{ name, quantity, price, imageUrl, productUrl }])
+  // Dùng để hiển thị popup chi tiết kèm ảnh sản phẩm, số lượng và giá tiền.
+  itemsJson      String?
+
+  // Xác nhận đã kiểm tra đơn hàng (chuyển đơn sang tab "Đã kiểm tra đơn hàng")
+  checkedAt      DateTime?
+  checkedById    String?
+  checkedByName  String?
+
+  // Đơn ảo: chuyển sang tab "Danh sách đơn ảo", ẩn khỏi các tab thường
+  // và không tính vào doanh thu / báo cáo trên hệ thống.
+  isFake           Boolean   @default(false)
+  fakeMarkedAt     DateTime?
+  fakeMarkedById   String?
+  fakeMarkedByName String?
+
   // Đồng bộ Google Sheets
   sheetName     String    @default("Khach_Le") // Khach_Le | Doanh_Nghiep
   sheetRowIndex Int?
@@ -68,6 +84,8 @@ model Order {
   @@index([orderStatus])
   @@index([source])
   @@index([createdById])
+  @@index([checkedAt])
+  @@index([isFake])
 }
 
 model OrderLog {

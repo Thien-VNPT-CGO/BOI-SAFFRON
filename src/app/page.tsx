@@ -30,6 +30,7 @@ export default async function HomePage() {
     createdByName: o.createdByName,
     deliveryDate: o.deliveryDate ? o.deliveryDate.toISOString() : null,
     deliveryNote: o.deliveryNote,
+    paymentDueDate: o.paymentDueDate ? o.paymentDueDate.toISOString() : null,
     paymentStatus: o.paymentStatus as PaymentStatus,
     orderStatus: o.orderStatus as OrderStatus,
     totalAmount: o.totalAmount,
@@ -39,6 +40,7 @@ export default async function HomePage() {
     phone: o.phone,
     address: o.address,
     itemsSummary: o.itemsSummary,
+    itemsJson: o.itemsJson,
     notes: o.notes,
     companyName: o.companyName,
     taxCode: o.taxCode,
@@ -51,6 +53,13 @@ export default async function HomePage() {
     sheetName: o.sheetName,
     syncStatus: o.syncStatus,
     createdAt: o.createdAt.toISOString(),
+    checkedAt: o.checkedAt ? o.checkedAt.toISOString() : null,
+    checkedById: o.checkedById,
+    checkedByName: o.checkedByName,
+    isFake: o.isFake,
+    fakeMarkedAt: o.fakeMarkedAt ? o.fakeMarkedAt.toISOString() : null,
+    fakeMarkedById: o.fakeMarkedById,
+    fakeMarkedByName: o.fakeMarkedByName,
   }));
 
   return <OrdersDashboard initialOrders={initialOrders} initialUser={user} />;

@@ -17,6 +17,7 @@ import {
   FileSpreadsheet,
   FileText,
   Filter,
+  Ghost,
   Globe,
   KeyRound,
   Link2,
@@ -25,6 +26,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings,
   ShieldCheck,
@@ -45,6 +47,7 @@ import ChangePasswordModal from "@/components/ChangePasswordModal";
 import ConfigGateModal, { type ConfigGateFeature } from "@/components/ConfigGateModal";
 import RevenueReport from "@/components/RevenueReport";
 import UserManagementModal from "@/components/UserManagementModal";
+import OrderDetailModal from "@/components/OrderDetailModal";
 import type { SafeUser } from "@/lib/auth";
 import {
   BRAND_NAME,
@@ -78,6 +81,7 @@ export interface SerializedOrder {
   createdByName: string | null;
   deliveryDate: string | null;
   deliveryNote: string | null;
+  paymentDueDate: string | null;
   paymentStatus: PaymentStatus;
   orderStatus: OrderStatus;
   totalAmount: number;
@@ -87,6 +91,8 @@ export interface SerializedOrder {
   phone: string;
   address: string | null;
   itemsSummary: string;
+  /** JSON chi tiết sản phẩm: [{ name, quantity, price, imageUrl, productUrl }] */
+  itemsJson: string | null;
   notes: string | null;
   companyName: string | null;
   taxCode: string | null;
@@ -99,6 +105,15 @@ export interface SerializedOrder {
   sheetName: string;
   syncStatus: string;
   createdAt: string;
+  /** Thời điểm xác nhận kiểm tra đơn hàng (null = chưa kiểm tra) */
+  checkedAt: string | null;
+  checkedById: string | null;
+  checkedByName: string | null;
+  /** Đơn ảo: nằm ở tab Danh sách đơn ảo, không tính vào doanh thu */
+  isFake: boolean;
+  fakeMarkedAt: string | null;
+  fakeMarkedById: string | null;
+  fakeMarkedByName: string | null;
 }
 
 /** Phản hồi đồng bộ Google Sheet kèm theo khi tải lên / xóa file logo PDF */
@@ -147,7 +162,13 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
   const refreshLock = useRef(false);
   const refreshQueuedRef = useRef<{ manual?: boolean } | null>(null);
   const refreshOrdersRef = useRef<((options?: { manual?: boolean }) => void) | null>(null);
-  const [activeTab, setActiveTab] = useState<"ALL" | "RETAIL" | "CORPORATE">("ALL");
+  const [activeTab, setActiveTab] = useState<
+    "ALL" | "RETAIL" | "CORPORATE" | "CHECKED" | "FAKE"
+  >("ALL");
+  // Các đơn đang được tích chọn để chuyển vào / khôi phục khỏi tab Danh sách đơn ảo
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const selectAllRef = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const [sourceFilter, setSourceFilter] = useState<string>("ALL");
   const [paymentFilter, setPaymentFilter] = useState<string>("ALL");
@@ -164,6 +185,10 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
   // Chức năng cấu hình đang chờ người dùng nhập mật khẩu (null = không hiện hộp thoại khóa)
   const [configGateFeature, setConfigGateFeature] = useState<ConfigGateFeature | null>(null);
   const [syncingOneId, setSyncingOneId] = useState<string | null>(null);
+  // Popup chi tiết đơn hàng + trạng thái xác nhận kiểm tra
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [checkBusy, setCheckBusy] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
 
   const isAdmin = user.role.toUpperCase() === "ADMIN";
   const canCreateOrders = isAdmin || user.canCreateOrders;
@@ -510,7 +535,8 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
   const [logoBusyId, setLogoBusyId] = useState<string | null>(null);
 
   const stats = useMemo(() => {
-    const activeOrders = orders.filter((o) => o.orderStatus !== "CANCELLED");
+    // Đơn ảo bị loại khỏi toàn bộ thống kê doanh thu / công nợ / lịch giao hàng
+    const activeOrders = orders.filter((o) => !o.isFake && o.orderStatus !== "CANCELLED");
     let dueToday = 0;
     let dueTomorrow = 0;
     let overdue = 0;
@@ -544,6 +570,38 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
     };
   }, [orders]);
 
+  // Đơn hàng đang mở popup chi tiết (luôn lấy bản mới nhất từ danh sách realtime)
+  const selectedOrder = useMemo(
+    () => orders.find((o) => o.id === selectedOrderId) ?? null,
+    [orders, selectedOrderId]
+  );
+
+  // Số lượng đơn chờ kiểm tra (3 tab đầu), đã kiểm tra và đơn ảo (tab riêng)
+  const tabCounts = useMemo(() => {
+    let pending = 0;
+    let retail = 0;
+    let corporate = 0;
+    let checked = 0;
+    let fake = 0;
+    for (const o of orders) {
+      if (o.isFake) {
+        fake++;
+        continue;
+      }
+      if (o.checkedAt) {
+        checked++;
+      } else {
+        pending++;
+        if (o.customerType === "RETAIL") retail++;
+        else corporate++;
+      }
+    }
+    return { all: pending, retail, corporate, checked, fake };
+  }, [orders]);
+
+  // Danh sách đơn đưa vào báo cáo doanh thu: loại bỏ hoàn toàn đơn ảo
+  const revenueOrders = useMemo(() => orders.filter((o) => !o.isFake), [orders]);
+
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
     const timestamp = (value: string | null | undefined) => {
@@ -557,8 +615,23 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
       timestamp(b.createdAt) - timestamp(a.createdAt) ||
       timestamp(b.deliveryDate) - timestamp(a.deliveryDate) ||
       b.orderCode.localeCompare(a.orderCode, "vi");
+    const isCheckedTab = activeTab === "CHECKED";
+    const isFakeTab = activeTab === "FAKE";
     return orders.filter((o) => {
-      if (activeTab !== "ALL" && o.customerType !== activeTab) return false;
+      // Đơn ảo chỉ nằm ở tab "Danh sách đơn ảo", biến mất khỏi mọi tab thường.
+      if (isFakeTab) {
+        if (!o.isFake) return false;
+      } else {
+        if (o.isFake) return false;
+        // Đơn đã kiểm tra chỉ nằm ở tab "Đã kiểm tra đơn hàng" và biến mất khỏi
+        // 3 tab chờ kiểm tra (tránh kiểm trùng / lộn đơn).
+        if (isCheckedTab) {
+          if (!o.checkedAt) return false;
+        } else {
+          if (o.checkedAt) return false;
+          if (activeTab !== "ALL" && o.customerType !== activeTab) return false;
+        }
+      }
       if (sourceFilter !== "ALL" && o.source !== sourceFilter) return false;
       if (paymentFilter !== "ALL" && o.paymentStatus !== paymentFilter) return false;
       if (statusFilter !== "ALL" && o.orderStatus !== statusFilter) return false;
@@ -586,7 +659,17 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
       }
 
       return true;
-    }).sort(newestFirst);
+    }).sort((a, b) => {
+      if (activeTab === "CHECKED") {
+        // Tab đã kiểm tra: đơn vừa xác nhận kiểm tra xong hiển thị lên đầu
+        return timestamp(b.checkedAt) - timestamp(a.checkedAt) || newestFirst(a, b);
+      }
+      if (activeTab === "FAKE") {
+        // Tab đơn ảo: đơn vừa chuyển vào hiển thị lên đầu
+        return timestamp(b.fakeMarkedAt) - timestamp(a.fakeMarkedAt) || newestFirst(a, b);
+      }
+      return newestFirst(a, b);
+    });
   }, [orders, activeTab, sourceFilter, paymentFilter, statusFilter, dateFilter, search]);
 
   // Phân trang phía client: mỗi trang tối đa ORDERS_PER_PAGE đơn
@@ -598,9 +681,57 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
   const lastVisible = Math.min(pageStartIndex + ORDERS_PER_PAGE, filteredOrders.length);
   const pageItems = buildPageItems(currentPage, totalPages);
 
-  // Đổi bộ lọc / tab / từ khóa tìm kiếm → quay về trang 1 và cuộn khung về đầu danh sách
+  // Tích chọn đơn hàng để chuyển vào / khôi phục khỏi tab "Danh sách đơn ảo"
+  const pageIds = paginatedOrders.map((o) => o.id);
+  const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
+  const somePageSelected = pageIds.some((id) => selectedIds.has(id));
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = somePageSelected && !allPageSelected;
+    }
+  }, [somePageSelected, allPageSelected]);
+
+  // Danh sách realtime thay đổi (đơn bị xóa / chuyển tab...) → bỏ chọn các đơn không còn tồn tại
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const valid = new Set(orders.map((o) => o.id));
+      const next = new Set<string>();
+      let changed = false;
+      for (const id of prev) {
+        if (valid.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [orders]);
+
+  function toggleSelectOrder(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAllPage() {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allPageSelected) {
+        for (const id of pageIds) next.delete(id);
+      } else {
+        for (const id of pageIds) next.add(id);
+      }
+      return next;
+    });
+  }
+
+  // Đổi bộ lọc / tab / từ khóa tìm kiếm → quay về trang 1, bỏ tích chọn và cuộn khung về đầu danh sách
   useEffect(() => {
     setPage(1);
+    setSelectedIds(new Set());
     if (tableWrapRef.current) tableWrapRef.current.scrollTop = 0;
   }, [activeTab, search, sourceFilter, paymentFilter, statusFilter, dateFilter]);
 
@@ -651,6 +782,117 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
       return false;
     } finally {
       setUpdatingId(null);
+    }
+  }
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  /** Xác nhận kiểm tra / hoàn tác kiểm tra đơn hàng (chuyển đơn sang tab "Đã kiểm tra đơn hàng") */
+  async function updateOrderChecked(order: SerializedOrder, checked: boolean): Promise<boolean> {
+    if (
+      !checked &&
+      !window.confirm(
+        `Hoàn tác kiểm tra đơn ${order.orderCode}?\nĐơn hàng sẽ quay lại danh sách chờ kiểm tra.`
+      )
+    ) {
+      return false;
+    }
+    setCheckBusy(true);
+    try {
+      const res = await fetch(`/api/orders/${order.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ checked }),
+      });
+      if (res.status === 401) {
+        window.location.assign("/login");
+        return false;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        order?: SerializedOrder;
+        error?: string;
+      };
+      if (!res.ok || !data.order) {
+        throw new Error(data.error || "Không thể cập nhật trạng thái kiểm tra đơn hàng.");
+      }
+      const updated = data.order;
+      setOrders((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setLastUpdatedAt(new Date());
+      setSelectedOrderId(null);
+      setToast(
+        checked
+          ? `Đã xác nhận kiểm tra đơn ${order.orderCode} → chuyển sang tab “Đã kiểm tra đơn hàng”.`
+          : `Đã hoàn tác kiểm tra đơn ${order.orderCode} → đơn quay lại danh sách chờ kiểm tra.`
+      );
+      return true;
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : "Không thể cập nhật trạng thái kiểm tra đơn hàng. Vui lòng thử lại."
+      );
+      console.error(err);
+      return false;
+    } finally {
+      setCheckBusy(false);
+    }
+  }
+
+  /**
+   * Chuyển các đơn đã tích chọn sang tab "Danh sách đơn ảo" (fake = true)
+   * hoặc khôi phục lại danh sách thường (fake = false).
+   */
+  async function updateOrdersFake(ids: string[], fake: boolean): Promise<boolean> {
+    if (ids.length === 0) return false;
+    const message = fake
+      ? `Chuyển ${ids.length} đơn đã chọn sang tab “Danh sách đơn ảo”?\n\nCác đơn này sẽ bị ẩn khỏi các tab thường, bị xóa khỏi Google Sheet và KHÔNG được tính vào doanh thu, báo cáo trên hệ thống.`
+      : `Khôi phục ${ids.length} đơn đã chọn khỏi “Danh sách đơn ảo”?\n\nCác đơn này sẽ trở lại danh sách thường và được tính vào doanh thu như bình thường.`;
+    if (!window.confirm(message)) return false;
+    setBulkBusy(true);
+    try {
+      const res = await fetch("/api/orders/bulk", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids, fake }),
+      });
+      if (res.status === 401) {
+        window.location.assign("/login");
+        return false;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        orders?: SerializedOrder[];
+        updatedIds?: string[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Không thể cập nhật danh sách đơn ảo.");
+      }
+      if (data.orders?.length) {
+        const updatedMap = new Map(data.orders.map((order) => [order.id, order]));
+        setOrders((prev) => prev.map((item) => updatedMap.get(item.id) ?? item));
+      }
+      const changedCount = data.updatedIds?.length ?? ids.length;
+      setLastUpdatedAt(new Date());
+      setSelectedIds(new Set());
+      setToast(
+        fake
+          ? `Đã chuyển ${changedCount} đơn sang tab “Danh sách đơn ảo” — không tính vào doanh thu.`
+          : `Đã khôi phục ${changedCount} đơn khỏi “Danh sách đơn ảo”.`
+      );
+      void refreshOrders();
+      return true;
+    } catch (err) {
+      alert(
+        err instanceof Error ? err.message : "Không thể cập nhật danh sách đơn ảo. Vui lòng thử lại."
+      );
+      console.error(err);
+      return false;
+    } finally {
+      setBulkBusy(false);
     }
   }
 
@@ -870,7 +1112,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
                   view === "ORDERS" ? "bg-rose-50 text-rose-700" : "bg-white/70 text-slate-500"
                 }`}
               >
-                {orders.length}
+                {orders.length - tabCounts.fake}
               </span>
             </button>
             <button
@@ -941,7 +1183,8 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
 
         {view === "REPORT" ? (
           <RevenueReport
-            orders={orders}
+            orders={revenueOrders}
+            excludedFakeCount={tabCounts.fake}
             lastUpdatedAt={lastUpdatedAt}
             refreshing={refreshing}
             onRefresh={() => void refreshOrders({ manual: true })}
@@ -1001,6 +1244,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
             </div>
             <p className="mt-1 text-xs text-slate-500">
               {stats.retailCount} Khách lẻ · {stats.corporateCount} Doanh nghiệp
+              {tabCounts.fake > 0 ? ` · Đã loại trừ ${tabCounts.fake} đơn ảo` : ""}
             </p>
           </div>
 
@@ -1023,7 +1267,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
         {/* Sheet Tabs + Filters */}
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 pt-3">
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 onClick={() => setActiveTab("ALL")}
                 className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-semibold transition cursor-pointer ${
@@ -1033,7 +1277,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
                 }`}
               >
                 <Sparkles className="h-4 w-4" />
-                Tất cả ({orders.length})
+                Tất cả ({tabCounts.all})
               </button>
               <button
                 onClick={() => setActiveTab("RETAIL")}
@@ -1044,7 +1288,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
                 }`}
               >
                 <Users className="h-4 w-4" />
-                Sheet Khách lẻ ({orders.filter((o) => o.customerType === "RETAIL").length})
+                Sheet Khách lẻ ({tabCounts.retail})
               </button>
               <button
                 onClick={() => setActiveTab("CORPORATE")}
@@ -1055,13 +1299,37 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
                 }`}
               >
                 <Building2 className="h-4 w-4" />
-                Sheet Doanh nghiệp ({orders.filter((o) => o.customerType === "CORPORATE").length})
+                Sheet Doanh nghiệp ({tabCounts.corporate})
+              </button>
+              <button
+                onClick={() => setActiveTab("CHECKED")}
+                title="Các đơn hàng đã được xác nhận kiểm tra"
+                className={`inline-flex items-center gap-2 rounded-t-lg border-b-2 px-4 py-2.5 text-sm font-semibold transition cursor-pointer ${
+                  activeTab === "CHECKED"
+                    ? "border-emerald-600 bg-emerald-50/70 text-emerald-700"
+                    : "border-transparent text-slate-500 hover:text-emerald-700"
+                }`}
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                Đã kiểm tra đơn hàng ({tabCounts.checked})
+              </button>
+              <button
+                onClick={() => setActiveTab("FAKE")}
+                title="Các đơn hàng được đánh dấu là đơn ảo — không tính vào doanh thu, báo cáo"
+                className={`inline-flex items-center gap-2 rounded-t-lg border-b-2 px-4 py-2.5 text-sm font-semibold transition cursor-pointer ${
+                  activeTab === "FAKE"
+                    ? "border-slate-700 bg-slate-100 text-slate-800"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <Ghost className="h-4 w-4" />
+                Danh sách đơn ảo ({tabCounts.fake})
               </button>
             </div>
 
             <div className="pb-2 text-xs text-slate-500">
-              Mẹo: Có thể đổi trực tiếp <strong>Ngày giao</strong>, <strong>TT Thanh toán</strong> và{" "}
-              <strong>TT Đơn hàng</strong> ngay trên bảng.
+              Mẹo: Tích chọn các đơn rồi bấm <strong>Chuyển sang tab Danh sách đơn ảo</strong> để
+              loại khỏi danh sách thường và không tính vào doanh thu.
             </div>
           </div>
 
@@ -1138,6 +1406,66 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
             </div>
           </div>
 
+          {activeTab === "FAKE" && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-600">
+              <Ghost className="h-3.5 w-3.5 text-slate-500" />
+              <span>
+                Các đơn trong <strong>Danh sách đơn ảo</strong> bị ẩn khỏi các tab thường, không
+                đồng bộ Google Sheet và <strong>không được tính vào doanh thu</strong> trên hệ thống.
+              </span>
+            </div>
+          )}
+
+          {/* Thanh thao tác hàng loạt cho các đơn đang tích chọn */}
+          {selectedIds.size > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/80 px-4 py-2.5 text-xs">
+              <span className="font-semibold text-slate-700">
+                Đã tích chọn{" "}
+                <strong className="tabular-nums text-rose-700">{selectedIds.size}</strong> đơn
+                {activeTab === "FAKE" ? " trong Danh sách đơn ảo" : ""}
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {activeTab === "FAKE" ? (
+                  <button
+                    type="button"
+                    onClick={() => void updateOrdersFake(Array.from(selectedIds), false)}
+                    disabled={bulkBusy}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {bulkBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    )}
+                    Khôi phục về danh sách thường
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void updateOrdersFake(Array.from(selectedIds), true)}
+                    disabled={bulkBusy}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {bulkBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Ghost className="h-3.5 w-3.5" />
+                    )}
+                    Chuyển sang tab Danh sách đơn ảo
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(new Set())}
+                  disabled={bulkBusy}
+                  className="cursor-pointer rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  Bỏ chọn
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Orders Table: khung cố định theo màn hình (70vh, tối đa 700px), cuộn dọc bên trong để xem đủ 50 đơn */}
           <div
             ref={tableWrapRef}
@@ -1146,9 +1474,21 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
             tabIndex={0}
             className="orders-scroll h-[clamp(380px,70vh,700px)] overflow-auto overscroll-x-contain focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-300"
           >
-            <table className="w-full min-w-[1320px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[1360px] border-collapse text-left text-sm">
               <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_#e2e8f0]">
                 <tr className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  <th className="w-10 px-3 py-3 text-center">
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      checked={allPageSelected}
+                      onChange={toggleSelectAllPage}
+                      disabled={paginatedOrders.length === 0}
+                      aria-label="Chọn tất cả đơn trên trang"
+                      title="Chọn tất cả đơn trên trang"
+                      className="h-4 w-4 cursor-pointer accent-rose-600 disabled:cursor-not-allowed disabled:opacity-40"
+                    />
+                  </th>
                   <th className="px-4 py-3">Mã đơn &amp; Nguồn</th>
                   <th className="px-4 py-3">Khách hàng / Công ty</th>
                   <th className="px-4 py-3 text-rose-700">1. Ngày giao hàng</th>
@@ -1163,8 +1503,12 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
               <tbody className="[&>tr+tr>td]:border-t-2 [&>tr+tr>td]:border-slate-200">
                 {filteredOrders.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="px-4 py-12 text-center text-slate-400">
-                      Không có đơn hàng nào khớp bộ lọc hiện tại.
+                    <td colSpan={10} className="px-4 py-12 text-center text-slate-400">
+                      {activeTab === "FAKE"
+                        ? "Danh sách đơn ảo đang trống. Hãy tích chọn đơn ở các tab khác rồi bấm “Chuyển sang tab Danh sách đơn ảo”."
+                        : activeTab === "CHECKED"
+                        ? "Chưa có đơn hàng nào được xác nhận kiểm tra. Hãy mở chi tiết một đơn hàng và bấm “Xác nhận kiểm tra”."
+                        : "Không có đơn hàng nào khớp bộ lọc hiện tại."}
                     </td>
                   </tr>
                 ) : (
@@ -1180,19 +1524,78 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
                     return (
                       <tr
                         key={order.id}
-                        className={`transition-colors hover:bg-rose-50/50 ${
-                          rowIndex % 2 === 1 ? "bg-slate-100/70" : "bg-white"
+                        onClick={(e) => {
+                          // Bỏ qua khi bấm vào ô nhập liệu / nút / link trong bảng
+                          const target = e.target as HTMLElement;
+                          if (target.closest("input, select, textarea, button, a, label")) return;
+                          setSelectedOrderId(order.id);
+                        }}
+                        className={`cursor-pointer transition-colors hover:bg-rose-50/50 ${
+                          selectedIds.has(order.id)
+                            ? "bg-amber-50/80"
+                            : order.isFake
+                            ? "bg-slate-100/80"
+                            : rowIndex % 2 === 1
+                            ? "bg-slate-100/70"
+                            : "bg-white"
                         } ${updatingId === order.id ? "opacity-60" : ""}`}
                       >
+                        <td className="w-10 px-3 py-3.5 align-top">
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.has(order.id)}
+                            onChange={() => toggleSelectOrder(order.id)}
+                            aria-label={`Tích chọn đơn ${order.orderCode}`}
+                            title={`Tích chọn đơn ${order.orderCode}`}
+                            className="h-4 w-4 cursor-pointer accent-rose-600"
+                          />
+                        </td>
                         <td className="px-4 py-3.5 align-top">
                           <div className="flex items-center gap-1.5">
-                            <span className="font-bold text-slate-900">{order.orderCode}</span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedOrderId(order.id);
+                              }}
+                              title="Xem chi tiết đơn hàng"
+                              className="group inline-flex cursor-pointer items-center gap-1 font-bold text-slate-900 transition hover:text-rose-700"
+                            >
+                              {order.orderCode}
+                              <ChevronRight className="h-3.5 w-3.5 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-rose-600" />
+                            </button>
                             {order.customerType === "CORPORATE" && (
                               <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
                                 B2B
                               </span>
                             )}
                           </div>
+                          {order.checkedAt && (
+                            <div
+                              className="mt-1 inline-flex items-center gap-1 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700"
+                              title={`Đã kiểm tra lúc ${new Date(order.checkedAt).toLocaleString("vi-VN")}${
+                                order.checkedByName ? ` bởi ${order.checkedByName}` : ""
+                              }`}
+                            >
+                              <CheckCircle2 className="h-3 w-3" />
+                              Đã kiểm tra
+                              {order.checkedByName ? ` · ${order.checkedByName}` : ""}
+                            </div>
+                          )}
+                          {order.isFake && (
+                            <div
+                              className="mt-1 inline-flex items-center gap-1 rounded-md bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200"
+                              title={`Đơn ảo — không tính doanh thu${
+                                order.fakeMarkedAt
+                                  ? ` · chuyển lúc ${new Date(order.fakeMarkedAt).toLocaleString("vi-VN")}`
+                                  : ""
+                              }${order.fakeMarkedByName ? ` bởi ${order.fakeMarkedByName}` : ""}`}
+                            >
+                              <Ghost className="h-3 w-3" />
+                              Đơn ảo
+                              {order.fakeMarkedByName ? ` · ${order.fakeMarkedByName}` : ""}
+                            </div>
+                          )}
                           <span
                             className={`mt-1 inline-block rounded-md border px-2 py-0.5 text-[11px] font-medium ${sourceMeta.badgeClass}`}
                           >
@@ -1347,33 +1750,46 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
                         </td>
 
                         <td className="px-4 py-3.5 text-center align-top">
-                          <div className="whitespace-nowrap text-[11px] font-semibold text-slate-700">
-                            {order.sheetName}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => syncSingleOrder(order.id)}
-                            disabled={syncingOneId === order.id}
-                            title="Bấm để đồng bộ ngay dòng này sang Google Sheet"
-                            className={`mt-1 inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold transition cursor-pointer ${
-                              order.syncStatus === "SYNCED"
-                                ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                                : order.syncStatus === "FAILED"
-                                ? "bg-rose-50 text-rose-700 hover:bg-rose-100"
-                                : "bg-amber-50 text-amber-700 hover:bg-amber-100"
-                            }`}
-                          >
-                            <RefreshCw
-                              className={`h-2.5 w-2.5 ${
-                                syncingOneId === order.id ? "animate-spin" : ""
-                              }`}
-                            />
-                            {order.syncStatus === "SYNCED"
-                              ? "Đã đồng bộ"
-                              : order.syncStatus === "FAILED"
-                              ? "Thử lại"
-                              : "Đồng bộ"}
-                          </button>
+                          {order.isFake ? (
+                            <>
+                              <div className="whitespace-nowrap text-[11px] font-semibold text-slate-400">
+                                Không đồng bộ
+                              </div>
+                              <div className="mt-1 text-[10px] text-slate-400">
+                                Đơn ảo bị loại khỏi Sheet
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="whitespace-nowrap text-[11px] font-semibold text-slate-700">
+                                {order.sheetName}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => syncSingleOrder(order.id)}
+                                disabled={syncingOneId === order.id}
+                                title="Bấm để đồng bộ ngay dòng này sang Google Sheet"
+                                className={`mt-1 inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold transition cursor-pointer ${
+                                  order.syncStatus === "SYNCED"
+                                    ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                    : order.syncStatus === "FAILED"
+                                    ? "bg-rose-50 text-rose-700 hover:bg-rose-100"
+                                    : "bg-amber-50 text-amber-700 hover:bg-amber-100"
+                                }`}
+                              >
+                                <RefreshCw
+                                  className={`h-2.5 w-2.5 ${
+                                    syncingOneId === order.id ? "animate-spin" : ""
+                                  }`}
+                                />
+                                {order.syncStatus === "SYNCED"
+                                  ? "Đã đồng bộ"
+                                  : order.syncStatus === "FAILED"
+                                  ? "Thử lại"
+                                  : "Đồng bộ"}
+                              </button>
+                            </>
+                          )}
                         </td>
                       </tr>
                     );
@@ -1400,8 +1816,11 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
                       {filteredOrders.length}
                     </strong>{" "}
                     đơn
-                    {filteredOrders.length !== orders.length && (
-                      <span className="text-slate-400"> (lọc từ tổng {orders.length} đơn)</span>
+                    {filteredOrders.length !== orders.length - tabCounts.fake && (
+                      <span className="text-slate-400">
+                        {" "}
+                        (lọc từ tổng {orders.length - tabCounts.fake} đơn)
+                      </span>
                     )}
                   </span>
                   <span className="text-slate-300">•</span>
@@ -1868,6 +2287,41 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* Popup chi tiết đơn hàng (ảnh sản phẩm, giá tiền, thông tin đầy đủ + Xác nhận kiểm tra) */}
+      <OrderDetailModal
+        order={selectedOrder}
+        busy={checkBusy}
+        onClose={() => {
+          if (!checkBusy) setSelectedOrderId(null);
+        }}
+        onConfirmCheck={() =>
+          selectedOrder ? updateOrderChecked(selectedOrder, true) : Promise.resolve(false)
+        }
+        onUndoCheck={() =>
+          selectedOrder ? updateOrderChecked(selectedOrder, false) : Promise.resolve(false)
+        }
+      />
+
+      {/* Thông báo nhanh sau khi xác nhận / hoàn tác kiểm tra */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-[70] flex max-w-sm items-start gap-2 rounded-xl border border-emerald-200 bg-white px-4 py-3 text-xs font-semibold text-emerald-800 shadow-xl"
+        >
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+          <span className="leading-relaxed">{toast}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="Đóng thông báo"
+            className="ml-1 shrink-0 cursor-pointer rounded p-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
     </div>

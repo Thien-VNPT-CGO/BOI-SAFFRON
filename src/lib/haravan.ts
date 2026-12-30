@@ -3,6 +3,12 @@ import type { Order } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { syncOrderToGoogleSheet } from "@/lib/google-sheets";
 import { notifyOrdersChanged } from "@/lib/order-events";
+import {
+  parseOrderItemsJson,
+  serializeOrderItems,
+  type OrderItem,
+} from "@/lib/order-items";
+import { isHaravanSetTitle, resolveHaravanSetForLineItem } from "@/lib/haravan-sets";
 
 export interface HaravanConfig {
   accessToken: string;
@@ -39,6 +45,8 @@ export interface HaravanLineItem {
   price?: number | string;
   product_id?: number | string | null;
   variant_id?: number | string | null;
+  /** Ảnh sản phẩm (nếu payload Haravan có kèm — dạng URL hoặc object { src }) */
+  image?: string | { src?: string | null } | null;
   sku?: string | null;
   type?: string | null;
 }
@@ -279,6 +287,7 @@ const HARAVAN_MAX_PRODUCT_PAGES = 100; // tối đa 5.000 sản phẩm
 const globalForHaravan = globalThis as unknown as {
   __haravanBrandCatalogCache?: Map<string, HaravanBrandCatalog>;
   __haravanProductVendorCache?: Map<string, { vendor: string | null; fetchedAt: number }>;
+  __haravanProductImageCache?: Map<string, { imageUrl: string | null; fetchedAt: number }>;
 };
 
 function getHaravanCatalogCache() {
@@ -289,6 +298,13 @@ function getHaravanProductVendorCache() {
   return (globalForHaravan.__haravanProductVendorCache ??= new Map<
     string,
     { vendor: string | null; fetchedAt: number }
+  >());
+}
+
+function getHaravanProductImageCache() {
+  return (globalForHaravan.__haravanProductImageCache ??= new Map<
+    string,
+    { imageUrl: string | null; fetchedAt: number }
   >());
 }
 
@@ -472,6 +488,157 @@ async function lookupHaravanProductVendor(
   } catch {
     return null;
   }
+}
+
+/** Tra ảnh đại diện của 1 sản phẩm Haravan theo product_id (có cache) — best-effort */
+async function lookupHaravanProductImage(
+  cfg: HaravanConfig,
+  productId: string
+): Promise<string | null> {
+  const cache = getHaravanProductImageCache();
+  const key = `${cfg.shopDomain || "apis.haravan.com"}|${productId}`;
+  const cached = cache.get(key);
+  if (cached && Date.now() - cached.fetchedAt < HARAVAN_PRODUCT_LOOKUP_TTL_MS) {
+    return cached.imageUrl;
+  }
+  try {
+    const data = await haravanAdminFetchJson(
+      cfg,
+      `${getHaravanAdminBase(cfg)}/products/${encodeURIComponent(productId)}.json`
+    );
+    const product = data?.product;
+    const raw =
+      product?.image?.src ||
+      product?.image?.url ||
+      (Array.isArray(product?.images) ? product.images[0]?.src || product.images[0]?.url : null) ||
+      product?.avatar ||
+      null;
+    let imageUrl = typeof raw === "string" && raw.trim() ? raw.trim() : null;
+    if (imageUrl && imageUrl.startsWith("//")) imageUrl = `https:${imageUrl}`;
+    cache.set(key, { imageUrl, fetchedAt: Date.now() });
+    return imageUrl;
+  } catch {
+    cache.set(key, { imageUrl: null, fetchedAt: Date.now() });
+    return null;
+  }
+}
+
+function extractLineItemImage(it: HaravanLineItem): string | null {
+  const raw = it.image;
+  if (typeof raw === "string") return raw.trim() || null;
+  if (raw && typeof raw === "object" && typeof raw.src === "string") {
+    return raw.src.trim() || null;
+  }
+  return null;
+}
+
+/**
+ * Dựng danh sách sản phẩm chi tiết (tên, số lượng, đơn giá, ảnh) cho đơn Haravan.
+ * Ảnh ưu tiên lấy từ line_item; nếu thiếu thì tra API sản phẩm Haravan (best-effort, có cache).
+ */
+async function buildHaravanOrderItems(
+  order: HaravanOrderPayload,
+  cfg: HaravanConfig
+): Promise<string> {
+  const lineItems = Array.isArray(order.line_items) ? order.line_items : [];
+  const items: OrderItem[] = lineItems.map((it) => {
+    const title = it.title || it.name || "Sản phẩm";
+    const variant =
+      it.variant_title && it.variant_title !== "Default Title"
+        ? ` (${it.variant_title})`
+        : "";
+    return {
+      name: `${title}${variant}`,
+      quantity: Math.max(1, Math.round(Number(it.quantity) || 1)),
+      price: Math.max(0, Math.round(Number(it.price) || 0)),
+      imageUrl: extractLineItemImage(it),
+      productUrl: null,
+    };
+  });
+
+  // Sản phẩm SET/COMBO (vd. "SET THE BLOOM GIFT - 980.000"): bổ sung danh sách món trong set
+  // (món cố định / tự chọn + món kèm) từ cấu hình trang sản phẩm website để hiển thị ở popup chi tiết.
+  if (cfg.accessToken) {
+    const setCtx = {
+      adminBase: getHaravanAdminBase(cfg),
+      accessToken: cfg.accessToken,
+      brandFilter: cfg.brandFilter,
+    };
+    await Promise.all(
+      lineItems.map(async (it, idx) => {
+        const title = it.title || it.name || "";
+        if (!isHaravanSetTitle(title)) return;
+        try {
+          const resolved = await resolveHaravanSetForLineItem(setCtx, {
+            title,
+            product_id: it.product_id,
+          });
+          if (!resolved) return;
+          items[idx].setItems = resolved.setItems;
+          if (resolved.setMax) items[idx].setMax = resolved.setMax;
+          items[idx].setNote = resolved.setNote;
+        } catch (err) {
+          console.warn(
+            `[haravan] Không lấy được danh sách món của set "${title}":`,
+            err instanceof Error ? err.message : err
+          );
+        }
+      })
+    );
+  }
+
+  // Bổ sung ảnh còn thiếu từ danh mục sản phẩm Haravan (tối đa 8 sản phẩm / đơn)
+  if (cfg.accessToken && items.some((item) => !item.imageUrl)) {
+    const productIds = lineItems.map((it) =>
+      it.product_id !== undefined && it.product_id !== null ? String(it.product_id).trim() : ""
+    );
+    const uniqueIds = Array.from(new Set(productIds.filter(Boolean))).slice(0, 8);
+    const imageByProductId = new Map<string, string | null>();
+    await Promise.all(
+      uniqueIds.map(async (pid) => {
+        imageByProductId.set(pid, await lookupHaravanProductImage(cfg, pid));
+      })
+    );
+    items.forEach((item, idx) => {
+      if (item.imageUrl) return;
+      const pid = productIds[idx];
+      if (pid && imageByProductId.get(pid)) item.imageUrl = imageByProductId.get(pid) || null;
+    });
+  }
+
+  return serializeOrderItems(items);
+}
+
+/**
+ * Giữ lại ảnh sản phẩm đã lưu trước đó nếu lần đồng bộ này không lấy được ảnh
+ * (payload thiếu line_items hoặc API sản phẩm Haravan tạm lỗi) — tránh làm mất ảnh đang có.
+ */
+function mergeHaravanItemsWithExisting(
+  builtJson: string,
+  existingJson: string | null | undefined
+): string {
+  const built = parseOrderItemsJson(builtJson);
+  if (built.length === 0) {
+    return parseOrderItemsJson(existingJson).length > 0 ? (existingJson as string) : builtJson;
+  }
+  const prev = parseOrderItemsJson(existingJson);
+  if (prev.length === 0) return builtJson;
+  const prevByName = new Map(prev.map((p) => [p.name.trim().toLowerCase(), p]));
+  const merged = built.map((item, idx) => {
+    const match = prevByName.get(item.name.trim().toLowerCase()) ?? prev[idx];
+    const hasSet = Boolean(item.setItems && item.setItems.length > 0);
+    if (item.imageUrl && hasSet) return item;
+    if (!match) return item;
+    // Giữ ảnh/danh sách món của set đã lưu trước đó nếu lần đồng bộ này không lấy được
+    return {
+      ...item,
+      imageUrl: item.imageUrl || match.imageUrl || null,
+      setItems: hasSet ? item.setItems : match.setItems,
+      setMax: item.setMax ?? match.setMax,
+      setNote: item.setNote ?? match.setNote,
+    };
+  });
+  return serializeOrderItems(merged);
 }
 
 export interface HaravanBrandMatchResult {
@@ -879,6 +1046,12 @@ export async function upsertOrderFromHaravan(
     },
   });
 
+  // Chi tiết sản phẩm + ảnh: dựng mới từ payload/API Haravan, giữ ảnh cũ nếu lần này thiếu
+  const itemsJson = mergeHaravanItemsWithExisting(
+    await buildHaravanOrderItems(order, cfg),
+    existing?.itemsJson
+  );
+
   const saved = existing
     ? await prisma.order.update({
         where: { id: existing.id },
@@ -895,6 +1068,7 @@ export async function upsertOrderFromHaravan(
           phone,
           address: address || existing.address,
           itemsSummary,
+          itemsJson,
           notes: order.note || existing.notes,
           companyName: companyName || existing.companyName,
           deliveryDate: parsedDeliveryDate || existing.deliveryDate,
@@ -926,6 +1100,7 @@ export async function upsertOrderFromHaravan(
           phone,
           address: address || null,
           itemsSummary,
+          itemsJson,
           notes: order.note || null,
           companyName,
           sheetName,
@@ -1027,7 +1202,67 @@ export interface HaravanPullResult {
   brandProductsFound?: number;
   /** Các kho lấy hàng khớp thương hiệu (nếu tải được) */
   brandLocations?: string[];
+  /** Số đơn Haravan cũ được bổ sung ảnh/chi tiết sản phẩm trong lần đồng bộ này */
+  itemsBackfilled?: number;
   error?: string;
+}
+
+/**
+ * Bổ sung chi tiết sản phẩm + ảnh cho các đơn Haravan cũ (đồng bộ trước khi có tính năng ảnh):
+ * đọc từng đơn theo externalId "haravan:<id>", tối đa 20 đơn mỗi lần kéo để không làm chậm đồng bộ.
+ */
+async function backfillHaravanOrderItems(cfg: HaravanConfig): Promise<number> {
+  if (!cfg.accessToken) return 0;
+  const stale = await prisma.order.findMany({
+    where: {
+      externalId: { startsWith: "haravan:" },
+      OR: [
+        { itemsJson: null },
+        { itemsJson: "[]" },
+        // Đơn đã có ảnh nhưng là đơn SET từ trước khi có tính năng hiển thị món trong set
+        {
+          AND: [
+            { itemsJson: { contains: "\"name\":\"SET " } },
+            { NOT: { itemsJson: { contains: "\"setItems\"" } } },
+          ],
+        },
+      ],
+    },
+    select: { id: true, externalId: true, itemsJson: true },
+    orderBy: { createdAt: "desc" },
+    take: 20,
+  });
+  let filled = 0;
+  for (const row of stale) {
+    const haravanId = (row.externalId || "").replace(/^haravan:/, "").trim();
+    if (!haravanId) continue;
+    try {
+      const data = await haravanAdminFetchJson(
+        cfg,
+        `${getHaravanAdminBase(cfg)}/orders/${encodeURIComponent(haravanId)}.json`
+      );
+      const order = (data?.order ?? data) as HaravanOrderPayload;
+      if (!order || typeof order !== "object") continue;
+      const itemsJson = mergeHaravanItemsWithExisting(
+        await buildHaravanOrderItems(order, cfg),
+        row.itemsJson
+      );
+      const parsed = parseOrderItemsJson(itemsJson);
+      if (parsed.length === 0) continue;
+      const hasSetItems = parsed.some((it) => (it.setItems?.length ?? 0) > 0);
+      const wasEmpty = !row.itemsJson || row.itemsJson === "[]";
+      if (!wasEmpty && !hasSetItems) continue;
+      await prisma.order.update({ where: { id: row.id }, data: { itemsJson } });
+      filled++;
+    } catch (err) {
+      console.warn(
+        `[haravan] Không bổ sung được ảnh cho đơn ${row.externalId}:`,
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+  if (filled > 0) notifyOrdersChanged("haravan-sync");
+  return filled;
 }
 
 export async function pullRecentOrdersFromHaravan(limit = 50): Promise<HaravanPullResult> {
@@ -1108,11 +1343,16 @@ export async function pullRecentOrdersFromHaravan(limit = 50): Promise<HaravanPu
       if (pageList.length < perPage) break;
     }
 
+    // Bổ sung ảnh/chi tiết sản phẩm cho các đơn Haravan cũ chưa có (nếu có)
+    const itemsBackfilled = await backfillHaravanOrderItems(cfg);
+
     await prisma.syncLog.create({
       data: {
         direction: "FROM_HARAVAN",
         status: "SUCCESS",
-        message: `Quét ${fetched} đơn Haravan → nhận ${matched} đơn thương hiệu "${cfg.brandFilter}" (${created} mới, ${updated} cập nhật), bỏ qua ${skipped} đơn khác thương hiệu`,
+        message: `Quét ${fetched} đơn Haravan → nhận ${matched} đơn thương hiệu "${cfg.brandFilter}" (${created} mới, ${updated} cập nhật${
+          itemsBackfilled > 0 ? `, bổ sung ảnh ${itemsBackfilled} đơn cũ` : ""
+        }), bỏ qua ${skipped} đơn khác thương hiệu`,
       },
     });
 
@@ -1127,6 +1367,7 @@ export async function pullRecentOrdersFromHaravan(limit = 50): Promise<HaravanPu
       brandFilter: cfg.brandFilter,
       brandProductsFound: catalog.brandProductIds.size,
       brandLocations,
+      itemsBackfilled,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

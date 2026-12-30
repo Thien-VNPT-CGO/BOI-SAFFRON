@@ -11,6 +11,37 @@ import { getRequestBaseUrl } from "@/lib/app-url";
 import { deleteLogoPdf } from "@/lib/logo-files";
 import { notifyOrdersChanged } from "@/lib/order-events";
 
+export async function GET(
+  _req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const auth = await requireApiUser();
+    if (!auth) return unauthorizedResponse();
+
+    const { id } = await context.params;
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: {
+        logs: {
+          orderBy: { createdAt: "desc" },
+          take: 30,
+        },
+      },
+    });
+    if (!order) {
+      return NextResponse.json({ error: "Không tìm thấy đơn hàng" }, { status: 404 });
+    }
+    if (!canUserManageOrder(auth.user, order)) {
+      return forbiddenResponse("Bạn chỉ có thể xem các đơn hàng do chính bạn tạo.");
+    }
+    return NextResponse.json({ order, logs: order.logs });
+  } catch (error) {
+    console.error("GET /api/orders/[id] error:", error);
+    return NextResponse.json({ error: "Không thể tải chi tiết đơn hàng" }, { status: 500 });
+  }
+}
+
 export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
@@ -28,6 +59,24 @@ export async function PATCH(
     }
     if (!canUserManageOrder(auth.user, existing)) {
       return forbiddenResponse("Bạn chỉ có thể quản lý các đơn hàng do chính bạn tạo.");
+    }
+
+    // Xác nhận kiểm tra / hoàn tác kiểm tra là thao tác chỉ đổi trạng thái kiểm tra
+    // (không thay đổi dữ liệu đơn hàng trên Google Sheet).
+    const onlyCheckToggle = Object.keys(body).every((key) => key === "checked");
+    if (
+      onlyCheckToggle &&
+      body.checked !== undefined &&
+      Boolean(existing.checkedAt) === Boolean(body.checked)
+    ) {
+      return NextResponse.json({ order: existing });
+    }
+
+    // Đánh dấu / bỏ đánh dấu đơn ảo: đơn ảo bị ẩn khỏi các tab thường,
+    // bị xóa khỏi Google Sheet và không tính vào doanh thu trên hệ thống.
+    const onlyFakeToggle = Object.keys(body).every((key) => key === "fake");
+    if (onlyFakeToggle && body.fake !== undefined && Boolean(existing.isFake) === Boolean(body.fake)) {
+      return NextResponse.json({ order: existing });
     }
 
     const totalAmount =
@@ -65,6 +114,46 @@ export async function PATCH(
       changes.push(nextNotes ? "Cập nhật ghi chú đơn hàng" : "Xóa ghi chú đơn hàng");
     }
 
+    // Trạng thái kiểm tra đơn hàng: bấm "Xác nhận kiểm tra" → ghi nhận người kiểm tra & thời điểm
+    const nextChecked = body.checked !== undefined ? Boolean(body.checked) : Boolean(existing.checkedAt);
+    let checkedAt = existing.checkedAt;
+    let checkedById = existing.checkedById;
+    let checkedByName = existing.checkedByName;
+    let checkAction: "CHECKED" | "UNCHECKED" | null = null;
+    if (nextChecked && !existing.checkedAt) {
+      checkedAt = new Date();
+      checkedById = auth.user.id;
+      checkedByName = auth.user.displayName || auth.user.username;
+      checkAction = "CHECKED";
+      changes.push("Xác nhận kiểm tra đơn hàng");
+    } else if (!nextChecked && existing.checkedAt) {
+      checkedAt = null;
+      checkedById = null;
+      checkedByName = null;
+      checkAction = "UNCHECKED";
+      changes.push("Hoàn tác kiểm tra đơn hàng");
+    }
+
+    // Trạng thái đơn ảo: bật → ghi nhận người đánh dấu & thời điểm; tắt → khôi phục
+    const nextFake = body.fake !== undefined ? Boolean(body.fake) : Boolean(existing.isFake);
+    let fakeMarkedAt = existing.fakeMarkedAt;
+    let fakeMarkedById = existing.fakeMarkedById;
+    let fakeMarkedByName = existing.fakeMarkedByName;
+    let fakeAction: "FAKE_MARKED" | "FAKE_UNMARKED" | null = null;
+    if (nextFake && !existing.isFake) {
+      fakeMarkedAt = new Date();
+      fakeMarkedById = auth.user.id;
+      fakeMarkedByName = auth.user.displayName || auth.user.username;
+      fakeAction = "FAKE_MARKED";
+      changes.push("Chuyển vào danh sách đơn ảo (không tính doanh thu)");
+    } else if (!nextFake && existing.isFake) {
+      fakeMarkedAt = null;
+      fakeMarkedById = null;
+      fakeMarkedByName = null;
+      fakeAction = "FAKE_UNMARKED";
+      changes.push("Khôi phục đơn khỏi danh sách đơn ảo");
+    }
+
     const updated = await prisma.order.update({
       where: { id },
       data: {
@@ -90,11 +179,18 @@ export async function PATCH(
         depositAmount,
         remainingAmount,
         vatIssued: body.vatIssued !== undefined ? Boolean(body.vatIssued) : existing.vatIssued,
-        syncStatus: "PENDING",
+        checkedAt,
+        checkedById,
+        checkedByName,
+        isFake: nextFake,
+        fakeMarkedAt,
+        fakeMarkedById,
+        fakeMarkedByName,
+        syncStatus: onlyCheckToggle ? existing.syncStatus : "PENDING",
         logs: changes.length
           ? {
               create: {
-                action: "UPDATED",
+                action: fakeAction ?? checkAction ?? "UPDATED",
                 detail: changes.join(" | "),
                 actor: auth.user.username,
               },
@@ -106,6 +202,12 @@ export async function PATCH(
     // Báo realtime ngay khi DB đã cập nhật (không chờ đồng bộ Google Sheet xong)
     // để bảng đơn và báo cáo doanh thu ở mọi trình duyệt cập nhật tức thì.
     notifyOrdersChanged("order-updated");
+
+    // Thao tác xác nhận kiểm tra chỉ lưu nội bộ (không có cột trên Google Sheet)
+    // → trả về ngay, không gọi API Google Sheet để thao tác tức thì.
+    if (onlyCheckToggle) {
+      return NextResponse.json({ order: updated });
+    }
 
     // Tự động cập nhật dòng tương ứng trên Google Sheet nếu đã cấu hình.
     // Nếu đơn đổi phân loại Cá nhân ↔ Doanh nghiệp, hệ thống tự xóa dòng cũ ở tab kia.

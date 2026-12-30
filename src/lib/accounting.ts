@@ -41,6 +41,8 @@ export interface AccountingOrder {
   companyName?: string | null;
   itemsSummary?: string;
   vatIssued?: boolean;
+  /** Đơn ảo: bị loại hoàn toàn khỏi doanh thu, công nợ và mọi chỉ tiêu báo cáo */
+  isFake?: boolean;
   createdAt: string;
 }
 
@@ -619,6 +621,8 @@ export function buildRevenueReport(
   orders: AccountingOrder[],
   options: { preset: ReportPeriodPreset; from?: string | null; to?: string | null; now?: Date }
 ): RevenueReportData {
+  // Đơn ảo không được tính vào doanh thu, công nợ, phễu trạng thái hay bất kỳ chỉ tiêu nào.
+  orders = orders.filter((order) => !order.isFake);
   const now = options.now || new Date();
   const period = resolveReportPeriod(options.preset, options.from, options.to, now);
   const todayKey = vnDateKey(now) || new Date().toISOString().slice(0, 10);

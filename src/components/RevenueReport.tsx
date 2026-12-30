@@ -58,6 +58,8 @@ import {
 
 interface Props {
   orders: AccountingOrder[];
+  /** Số đơn ảo đã được loại khỏi doanh thu (chỉ hiển thị ghi chú minh bạch) */
+  excludedFakeCount?: number;
   lastUpdatedAt: Date | null;
   refreshing: boolean;
   onRefresh: () => void;
@@ -296,7 +298,13 @@ function KpiCard({
  *  BÁO CÁO CHÍNH
  * ========================================================================== */
 
-export default function RevenueReport({ orders, lastUpdatedAt, refreshing, onRefresh }: Props) {
+export default function RevenueReport({
+  orders,
+  excludedFakeCount = 0,
+  lastUpdatedAt,
+  refreshing,
+  onRefresh,
+}: Props) {
   const [preset, setPreset] = useState<ReportPeriodPreset>("ALL");
   const [fromInput, setFromInput] = useState("");
   const [toInput, setToInput] = useState("");
@@ -439,6 +447,11 @@ export default function RevenueReport({ orders, lastUpdatedAt, refreshing, onRef
               giao được theo dõi riêng là khoản <strong className="font-semibold text-white">khách trả tiền trước</strong>,
               không cộng nhầm vào doanh thu.
             </p>
+            {excludedFakeCount > 0 ? (
+              <p className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-amber-300/40 bg-amber-300/15 px-2.5 py-1 text-[11px] font-semibold text-amber-100">
+                Đã loại trừ {excludedFakeCount} đơn ảo khỏi toàn bộ báo cáo doanh thu
+              </p>
+            ) : null}
 
             <div className="mt-5 flex flex-wrap items-end gap-x-8 gap-y-3">
               <div>
