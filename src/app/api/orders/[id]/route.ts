@@ -150,6 +150,11 @@ export async function PATCH(
       body.invoiceContractNumber,
       existing.invoiceContractNumber
     );
+    // Thông tin xuất hóa đơn nhân viên tự nhập tay (text tự do) — có cột trên Google Sheet
+    const nextInvoiceInfo =
+      body.invoiceInfo !== undefined
+        ? String(body.invoiceInfo ?? "").trim().slice(0, 1000) || null
+        : existing.invoiceInfo;
 
     const invoiceLocalOnlyKeys = [
       "invoiceNumber",
@@ -163,7 +168,7 @@ export async function PATCH(
       "invoiceEmail",
       "invoiceContractNumber",
     ];
-    const invoiceKeys = ["vatIssued", ...invoiceLocalOnlyKeys];
+    const invoiceKeys = ["vatIssued", "invoiceInfo", ...invoiceLocalOnlyKeys];
     const onlyInvoiceMetaUpdate =
       Object.keys(body).length > 0 &&
       Object.keys(body).every((key) => invoiceLocalOnlyKeys.includes(key));
@@ -221,6 +226,15 @@ export async function PATCH(
     logInvoiceField("Điện thoại trên hóa đơn", existing.invoicePhone, nextInvoicePhone);
     logInvoiceField("Email nhận hóa đơn (nhập tay)", existing.invoiceEmail, nextInvoiceEmail);
     logInvoiceField("Địa chỉ trên hóa đơn", existing.invoiceAddress, nextInvoiceAddress);
+    if (nextInvoiceInfo !== existing.invoiceInfo) {
+      const preview =
+        nextInvoiceInfo && nextInvoiceInfo.length > 200
+          ? `${nextInvoiceInfo.slice(0, 200)}…`
+          : nextInvoiceInfo;
+      changes.push(
+        preview ? `Thông tin xuất hóa đơn: ${preview}` : "Xóa thông tin xuất hóa đơn"
+      );
+    }
     if (body.paymentStatus && body.paymentStatus !== existing.paymentStatus) {
       changes.push(`TT thanh toán: ${existing.paymentStatus} → ${body.paymentStatus}`);
     }
@@ -309,6 +323,7 @@ export async function PATCH(
         invoiceAddress: nextInvoiceAddress,
         invoiceEmail: nextInvoiceEmail,
         invoiceContractNumber: nextInvoiceContractNumber,
+        invoiceInfo: nextInvoiceInfo,
         checkedAt,
         checkedById,
         checkedByName,

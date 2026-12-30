@@ -55,6 +55,8 @@ model Order {
   invoiceAddress        String?
   invoiceEmail          String?
   invoiceContractNumber String?
+  // Thông tin xuất hóa đơn do nhân viên tự nhập tay cho từng đơn (text tự do)
+  invoiceInfo           String?
   paymentDueDate DateTime?
 
   // File logo PDF đính kèm theo từng đơn hàng (lưu trên ổ đĩa, tên file gốc lưu ở đây)

@@ -68,6 +68,7 @@ export const RETAIL_HEADERS = [
   "Còn phải thu (VNĐ)",
   "Lưu ý giao hàng",
   "Ghi chú",
+  "Thông tin xuất hóa đơn",
   "File Logo (PDF)",
 ];
 
@@ -92,15 +93,16 @@ export const CORPORATE_HEADERS = [
   "Đã cọc / Đã thu (VNĐ)",
   "Còn phải thu (VNĐ)",
   "Ghi chú",
+  "Thông tin xuất hóa đơn",
   "File Logo (PDF)",
 ];
 
 const RETAIL_WIDTHS = [
-  110, 100, 145, 120, 115, 150, 145, 190, 112, 290, 340, 130, 135, 130, 200, 220, 190,
+  110, 100, 145, 120, 115, 150, 145, 190, 112, 290, 340, 130, 135, 130, 200, 220, 240, 190,
 ];
 const CORPORATE_WIDTHS = [
   110, 100, 145, 120, 115, 115, 150, 145, 220, 115, 130, 105, 170, 112, 290, 340,
-  140, 135, 130, 220, 190,
+  140, 135, 130, 220, 240, 190,
 ];
 
 export interface KpiSpec {
@@ -290,6 +292,7 @@ export function mapOrderToRow(
       order.depositAmount,
       order.remainingAmount,
       safeText(notes),
+      safeText(order.invoiceInfo),
       logoUrl,
     ];
   }
@@ -311,6 +314,7 @@ export function mapOrderToRow(
     order.remainingAmount,
     safeText(order.deliveryNote),
     safeText(order.notes),
+    safeText(order.invoiceInfo),
     logoUrl,
   ];
 }

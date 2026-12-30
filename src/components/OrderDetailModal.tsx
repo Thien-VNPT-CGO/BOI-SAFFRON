@@ -856,6 +856,17 @@ export default function OrderDetailModal({
                     </span>
                   </div>
 
+                  {viewOrder.invoiceInfo && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-900">
+                        Thông tin xuất hóa đơn (nhân viên nhập tay)
+                      </div>
+                      <div className="mt-1 whitespace-pre-line break-words text-xs leading-relaxed text-slate-700">
+                        {viewOrder.invoiceInfo}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
                     <Field label="Số hóa đơn">
                       {viewOrder.invoiceNumber ? (

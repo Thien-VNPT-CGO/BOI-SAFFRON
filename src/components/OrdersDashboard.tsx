@@ -116,6 +116,8 @@ export interface SerializedOrder {
   invoiceAddress: string | null;
   invoiceEmail: string | null;
   invoiceContractNumber: string | null;
+  /** Thông tin xuất hóa đơn do nhân viên tự nhập tay (text tự do) */
+  invoiceInfo: string | null;
   sheetName: string;
   syncStatus: string;
   createdAt: string;
@@ -1488,7 +1490,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
             tabIndex={0}
             className="orders-scroll h-[clamp(380px,70vh,700px)] overflow-auto overscroll-x-contain focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-300"
           >
-            <table className="w-full min-w-[1360px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[1600px] border-collapse text-left text-sm">
               <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_#e2e8f0]">
                 <tr className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
                   <th className="w-10 px-3 py-3 text-center">
@@ -1509,6 +1511,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
                   <th className="px-4 py-3 text-rose-700">2. Thanh toán</th>
                   <th className="px-4 py-3 text-rose-700">3. Trạng thái đơn</th>
                   <th className="px-4 py-3">Ghi chú</th>
+                  <th className="px-4 py-3">Thông tin xuất hóa đơn</th>
                   <th className="px-4 py-3">Logo PDF</th>
                   <th className="px-4 py-3 text-right">Tổng / Còn thu</th>
                   <th className="px-4 py-3 text-center">Sheet Sync</th>
@@ -1517,7 +1520,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
               <tbody className="[&>tr+tr>td]:border-t-2 [&>tr+tr>td]:border-slate-200">
                 {filteredOrders.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="px-4 py-12 text-center text-slate-400">
+                    <td colSpan={11} className="px-4 py-12 text-center text-slate-400">
                       {activeTab === "FAKE"
                         ? "Danh sách đơn ảo đang trống. Hãy tích chọn đơn ở các tab khác rồi bấm “Chuyển sang tab Danh sách đơn ảo”."
                         : activeTab === "CHECKED"
@@ -1735,6 +1738,23 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
                             value={order.notes}
                             saving={updatingId === order.id}
                             onSave={(next) => quickUpdate(order.id, { notes: next })}
+                          />
+                        </td>
+
+                        {/* Thông tin xuất hóa đơn — nhân viên tự nhập tay cho từng đơn, tự đồng bộ sang Sheet */}
+                        <td className="px-4 py-3 align-top">
+                          <NoteCell
+                            value={order.invoiceInfo}
+                            saving={updatingId === order.id}
+                            onSave={(next) => quickUpdate(order.id, { invoiceInfo: next })}
+                            placeholder="VD: Công ty ABC, MST 0312345678, email nhận HĐ..."
+                            ariaLabel="Thông tin xuất hóa đơn"
+                            emptyLabel="Nhập thông tin xuất hóa đơn..."
+                            emptyTitle="Bấm để nhập thông tin xuất hóa đơn cho đơn hàng"
+                            fieldLabel="thông tin xuất hóa đơn"
+                            displayWidthClass="w-[204px]"
+                            editWidthClass="w-[228px]"
+                            icon={<FileText className="h-3.5 w-3.5 shrink-0" />}
                           />
                         </td>
 
@@ -2355,10 +2375,26 @@ function NoteCell({
   value,
   saving,
   onSave,
+  placeholder = "Nhập ghi chú cho đơn hàng...",
+  ariaLabel = "Ghi chú đơn hàng",
+  emptyLabel = "Thêm ghi chú...",
+  emptyTitle = "Bấm để thêm ghi chú cho đơn hàng",
+  fieldLabel = "ghi chú",
+  displayWidthClass = "w-[164px]",
+  editWidthClass = "w-[188px]",
+  icon,
 }: {
   value: string | null;
   saving: boolean;
   onSave: (next: string) => Promise<boolean>;
+  placeholder?: string;
+  ariaLabel?: string;
+  emptyLabel?: string;
+  emptyTitle?: string;
+  fieldLabel?: string;
+  displayWidthClass?: string;
+  editWidthClass?: string;
+  icon?: React.ReactNode;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value || "");
@@ -2402,7 +2438,7 @@ function NoteCell({
 
   if (editing) {
     return (
-      <div className="w-[188px]">
+      <div className={editWidthClass}>
         <textarea
           ref={textareaRef}
           value={draft}
@@ -2419,8 +2455,8 @@ function NoteCell({
               void handleSave();
             }
           }}
-          placeholder="Nhập ghi chú cho đơn hàng..."
-          aria-label="Ghi chú đơn hàng"
+          placeholder={placeholder}
+          aria-label={ariaLabel}
           className="w-full resize-y rounded-lg border border-rose-300 bg-white px-2 py-1.5 text-xs leading-relaxed text-slate-700 shadow-sm outline-none ring-2 ring-rose-100/80 focus:border-rose-500 read-only:bg-slate-50"
         />
         <div className="mt-1 flex h-6 items-center justify-between gap-1">
@@ -2440,7 +2476,7 @@ function NoteCell({
                   type="button"
                   onClick={cancelEdit}
                   title="Hủy (Esc)"
-                  aria-label="Hủy sửa ghi chú"
+                  aria-label={`Hủy sửa ${fieldLabel}`}
                   className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-700"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -2448,7 +2484,7 @@ function NoteCell({
                 <button
                   type="button"
                   onClick={() => void handleSave()}
-                  title="Lưu ghi chú (Ctrl+Enter)"
+                  title={`Lưu ${fieldLabel} (Ctrl+Enter)`}
                   className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-rose-600 px-2 text-[11px] font-semibold text-white transition hover:bg-rose-700"
                 >
                   <Check className="h-3.5 w-3.5" />
@@ -2468,8 +2504,8 @@ function NoteCell({
     <button
       type="button"
       onClick={startEdit}
-      title={hasNote ? `${value}\n\nBấm để sửa ghi chú` : "Bấm để thêm ghi chú cho đơn hàng"}
-      className={`group block w-[164px] cursor-pointer rounded-lg border px-2 py-1.5 text-left text-xs leading-relaxed transition ${
+      title={hasNote ? `${value}\n\nBấm để sửa ${fieldLabel}` : emptyTitle}
+      className={`group block ${displayWidthClass} cursor-pointer rounded-lg border px-2 py-1.5 text-left text-xs leading-relaxed transition ${
         hasNote
           ? "border-transparent text-slate-600 hover:border-slate-200 hover:bg-white"
           : "border-dashed border-slate-200 text-slate-400 hover:border-rose-200 hover:bg-rose-50/40 hover:text-rose-600"
@@ -2482,8 +2518,8 @@ function NoteCell({
         </span>
       ) : (
         <span className="flex items-center gap-1.5">
-          <StickyNote className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">Thêm ghi chú...</span>
+          {icon ?? <StickyNote className="h-3.5 w-3.5 shrink-0" />}
+          <span className="truncate">{emptyLabel}</span>
         </span>
       )}
     </button>

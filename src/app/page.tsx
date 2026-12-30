@@ -60,6 +60,7 @@ export default async function HomePage() {
     invoiceAddress: o.invoiceAddress,
     invoiceEmail: o.invoiceEmail,
     invoiceContractNumber: o.invoiceContractNumber,
+    invoiceInfo: o.invoiceInfo,
     sheetName: o.sheetName,
     syncStatus: o.syncStatus,
     createdAt: o.createdAt.toISOString(),
