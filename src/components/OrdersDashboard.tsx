@@ -987,7 +987,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
     <div className="min-h-screen bg-slate-50 text-slate-900">
       {/* Top Header */}
       <header className="relative z-20 border-b border-slate-200 bg-white/95 backdrop-blur lg:sticky lg:top-0">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+        <div className="flex w-full flex-wrap items-center justify-between gap-4 px-3 py-3.5 sm:px-5">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-rose-800 via-rose-600 to-amber-500 text-white shadow-sm">
               <Store className="h-5 w-5" />
@@ -1104,7 +1104,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+      <main className="w-full space-y-6 px-3 py-5 sm:px-5">
         {/* Chuyển chế độ xem: Đơn hàng | Báo cáo doanh thu kế toán */}
         <nav
           aria-label="Chế độ xem"
@@ -1488,7 +1488,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
             role="region"
             aria-label="Danh sách đơn hàng"
             tabIndex={0}
-            className="orders-scroll h-[clamp(380px,70vh,700px)] overflow-auto overscroll-x-contain focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-300"
+            className="orders-scroll h-[clamp(420px,76vh,900px)] overflow-auto overscroll-x-contain focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-300"
           >
             <table className="w-full min-w-[1600px] border-collapse text-left text-sm">
               <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_#e2e8f0]">
@@ -1975,7 +1975,7 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
 
       {/* Footer thương hiệu & công ty */}
       <footer className="mt-8 border-t border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-col gap-1.5 px-4 py-5 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div className="flex w-full flex-col gap-1.5 px-3 py-5 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-5">
           <div>
             <p className="font-semibold text-slate-800">
               {BRAND_NAME}
