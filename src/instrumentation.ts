@@ -6,6 +6,8 @@ export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     const { startWebsiteAutoSyncTimer } = await import("@/lib/website-orders");
     startWebsiteAutoSyncTimer();
+    const { startHaravanAutoSyncTimer } = await import("@/lib/haravan-auto-sync");
+    startHaravanAutoSyncTimer();
     const { startGoogleSheetGuardTimer } = await import("@/lib/google-sheets");
     startGoogleSheetGuardTimer();
   }

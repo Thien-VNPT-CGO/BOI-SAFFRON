@@ -81,7 +81,46 @@ function createSheetsClient(cfg: GoogleSheetsConfig): sheets_v4.Sheets {
 
 /** Cache trạng thái "2 tab đã được tạo + định dạng" để tránh gọi API lặp lại */
 const layoutCache = new Map<string, number>();
-const LAYOUT_CACHE_TTL_MS = 5 * 60 * 1000;
+// Tăng thời gian cache để giảm request đọc Google Sheets (service account đang dùng chung
+// với hệ thống nhân sự nên quota Read requests/phút rất dễ bị vượt).
+const LAYOUT_CACHE_TTL_MS = 60 * 60 * 1000;
+
+function isSheetsQuotaError(err: unknown): boolean {
+  const e = err as { code?: number; status?: number; response?: { status?: number }; message?: string } | null;
+  const status = e?.code ?? e?.status ?? e?.response?.status;
+  if (status === 429) return true;
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /quota exceeded|rateLimitExceeded|Read requests per minute|429/i.test(msg);
+}
+
+/**
+ * Thử lại khi Google Sheets trả lỗi 429 do vượt quota đọc dùng chung.
+ * Chỉ dùng cho các lệnh đọc (metadata / kiểm tra mã đơn), không dùng cho luồng ghi đơn.
+ */
+async function withSheetsQuotaRetry<T>(
+  fn: () => Promise<T>,
+  opts?: { label?: string; attempts?: number; delaysMs?: number[] }
+): Promise<T> {
+  const attempts = Math.max(1, opts?.attempts ?? 4);
+  const delays = opts?.delaysMs ?? [4000, 10000, 20000];
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (!isSheetsQuotaError(err) || i === attempts - 1) throw err;
+      const delayMs = delays[Math.min(i, delays.length - 1)] ?? 10000;
+      console.warn(
+        `[google-sheets] ${opts?.label || "Đọc dữ liệu"} bị giới hạn quota (429), thử lại sau ${Math.round(
+          delayMs / 1000
+        )}s...`
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw lastErr;
+}
 
 function cacheKey(cfg: GoogleSheetsConfig): string {
   return `${cfg.sheetId}|${cfg.retailSheetName}|${cfg.corporateSheetName}`;
@@ -359,7 +398,9 @@ async function ensureLayoutCached(
   const key = cacheKey(cfg);
   const hit = layoutCache.get(key);
   if (hit && Date.now() - hit < LAYOUT_CACHE_TTL_MS) return;
-  await ensureSheetTabsAndHeaders(sheets, cfg);
+  await withSheetsQuotaRetry(() => ensureSheetTabsAndHeaders(sheets, cfg), {
+    label: "Kiểm tra layout Google Sheet",
+  });
   layoutCache.set(key, Date.now());
 }
 
@@ -385,7 +426,10 @@ export async function testGoogleSheetsConnection(): Promise<{
 
     const sheets = createSheetsClient(cfg);
     // Test luôn dựng lại toàn bộ giao diện 2 tab để tự phục hồi nếu định dạng bị lệch
-    const info = await ensureSheetTabsAndHeaders(sheets, cfg, { forceRestyle: true });
+    const info = await withSheetsQuotaRetry(
+      () => ensureSheetTabsAndHeaders(sheets, cfg, { forceRestyle: true }),
+      { label: "Kiểm tra kết nối Google Sheet" }
+    );
     layoutCache.set(cacheKey(cfg), Date.now());
 
     await prisma.syncLog.create({
@@ -514,16 +558,22 @@ async function rewriteTabRows(
   cfg: GoogleSheetsConfig,
   spec: SheetTabSpec,
   orders: Order[],
-  logoBaseUrl: string
+  logoBaseUrl: string,
+  opts?: { readPreviousCodes?: boolean; verify?: boolean }
 ): Promise<TabRewriteResult> {
   const tab = quoteTab(spec.tabName);
   const lastCol = colLetter(spec.headers.length - 1);
-  const { codes: previousCodes, nextRow } = await readOrderCodeColumn(
-    sheets,
-    cfg.sheetId,
-    spec.tabName
-  );
-  const previousLastRow = nextRow - 1;
+
+  // Mặc định KHÔNG đọc trước cột mã đơn: giảm tối đa request đọc Google Sheets
+  // (quota Read requests đang bị chia sẻ với hệ thống nhân sự). Chỉ đọc khi thật cần
+  // biết danh sách mã cũ (vd. xóa đơn) hoặc khi bật xác minh.
+  let previousCodes: string[] = [];
+  let previousLastRow = GRID_ROWS;
+  if (opts?.readPreviousCodes) {
+    const { codes, nextRow } = await readOrderCodeColumn(sheets, cfg.sheetId, spec.tabName);
+    previousCodes = codes;
+    previousLastRow = nextRow - 1;
+  }
   const lastNewRow = orders.length > 0 ? DATA_START_ROW + orders.length - 1 : DATA_START_ROW - 1;
 
   if (lastNewRow > GRID_ROWS) {
@@ -549,7 +599,8 @@ async function rewriteTabRows(
       chunk.forEach((order, idx) => rowIndexById.set(order.id, startRow + idx));
     }
 
-    // Xóa các dòng dữ liệu cũ còn sót phía dưới khi số đơn giảm bớt
+    // Xóa các dòng dữ liệu cũ còn sót phía dưới khi số đơn giảm bớt.
+    // Khi không đọc trước, xóa tới cuối vùng dữ liệu (GRID_ROWS) để dọn mọi dòng thừa.
     if (previousLastRow > lastNewRow) {
       const clearStart = Math.max(DATA_START_ROW, lastNewRow + 1);
       await sheets.spreadsheets.values.clear({
@@ -561,16 +612,17 @@ async function rewriteTabRows(
 
   await writeRowsOnce();
 
-  // Đọc lại để chắc chắn dữ liệu đã ghi đủ và đúng thứ tự trên Sheet.
-  // Nếu Google Sheets trả về thiếu/lệch (hiếm gặp do lỗi tạm thời), ghi lại 1 lần rồi kiểm tra lần nữa.
-  let actualCodes = await readSheetOrderCodes(sheets, cfg.sheetId, spec.tabName);
-  if (!sheetCodesMatch(actualCodes, orders)) {
-    await writeRowsOnce();
-    actualCodes = await readSheetOrderCodes(sheets, cfg.sheetId, spec.tabName);
+  if (opts?.verify) {
+    // Tùy chọn đọc lại để xác minh (chỉ dùng khi thật cần, tốn quota đọc).
+    let actualCodes = await readSheetOrderCodes(sheets, cfg.sheetId, spec.tabName);
     if (!sheetCodesMatch(actualCodes, orders)) {
-      throw new Error(
-        `Ghi tab "${spec.tabName}" chưa khớp: Sheet có ${actualCodes.length}/${orders.length} đơn sau khi ghi lại.`
-      );
+      await writeRowsOnce();
+      actualCodes = await readSheetOrderCodes(sheets, cfg.sheetId, spec.tabName);
+      if (!sheetCodesMatch(actualCodes, orders)) {
+        throw new Error(
+          `Ghi tab "${spec.tabName}" chưa khớp: Sheet có ${actualCodes.length}/${orders.length} đơn sau khi ghi lại.`
+        );
+      }
     }
   }
 
@@ -749,7 +801,9 @@ async function removeOrderFromGoogleSheetUnlocked(
         where: tabKindWhere(kind),
         orderBy: SHEET_ORDER_BY,
       });
-      const rewrite = await rewriteTabRows(sheets, cfg, spec, list, logoBaseUrl);
+      const rewrite = await rewriteTabRows(sheets, cfg, spec, list, logoBaseUrl, {
+        readPreviousCodes: true,
+      });
       if (rewrite.previousCodes.includes(orderCode.trim())) removed = true;
       await persistSheetOrdering(tabName, list, rewrite.rowIndexById, { now });
     }
@@ -819,9 +873,8 @@ async function syncAllOrdersToGoogleSheetUnlocked(onlyPending = false): Promise<
   let tabErrors = 0;
 
   try {
-    // Luôn kiểm tra/tạo 2 tab + dựng lại định dạng trước khi đồng bộ (kể cả khi chưa có đơn nào)
-    await ensureSheetTabsAndHeaders(sheets, cfg, { forceRestyle: true });
-    layoutCache.set(cacheKey(cfg), Date.now());
+    // Đảm bảo 2 tab đã tồn tại (dùng cache để không gọi metadata/restyle mỗi lần đồng bộ)
+    await ensureLayoutCached(sheets, cfg);
 
     orders = await prisma.order.findMany({
       where: onlyPending ? { syncStatus: { not: "SYNCED" }, isFake: false } : { isFake: false },
@@ -851,6 +904,8 @@ async function syncAllOrdersToGoogleSheetUnlocked(onlyPending = false): Promise<
       } catch (err) {
         failed += pendingByKind[kind];
         tabErrors += 1;
+        // Tab có thể vừa bị xóa/đổi tên bên ngoài → xóa cache để lần sau tự tạo/dựng lại layout
+        layoutCache.delete(cacheKey(cfg));
         const msg = err instanceof Error ? err.message : String(err);
         await prisma.syncLog.create({
           data: {
@@ -919,30 +974,41 @@ export function checkAndHealGoogleSheetDrift(): Promise<{
       const cfg = await getGoogleSheetsConfig();
       if (!isConfigReady(cfg)) return { checked: false };
 
-      return await runSheetMutationExclusive(async () => {
-        const sheets = createSheetsClient(cfg);
-        const mismatches: string[] = [];
+      const sheets = createSheetsClient(cfg);
+      const mismatches: string[] = [];
 
-        for (const kind of ["RETAIL", "CORPORATE"] as const) {
-          const { tabName } = tabConfigForKind(cfg, kind);
-          const expected = await prisma.order.findMany({
-            where: tabKindWhere(kind),
-            orderBy: SHEET_ORDER_BY,
-            select: { orderCode: true },
-          });
-          const expectedCodes = expected.map((o) => o.orderCode.trim());
-          const actualCodes = await readSheetOrderCodes(sheets, cfg.sheetId, tabName);
-          const same =
-            actualCodes.length === expectedCodes.length &&
-            expectedCodes.every((code, i) => code === actualCodes[i]);
-          if (!same) {
-            mismatches.push(`${tabName}: Sheet ${actualCodes.length}/${expectedCodes.length} đơn`);
-          }
+      // Đọc ngoài khóa ghi để không chặn luồng đồng bộ đơn mới; chỉ khóa khi cần ghi lại tab.
+      for (const kind of ["RETAIL", "CORPORATE"] as const) {
+        const { tabName } = tabConfigForKind(cfg, kind);
+        const expected = await prisma.order.findMany({
+          where: tabKindWhere(kind),
+          orderBy: SHEET_ORDER_BY,
+          select: { orderCode: true },
+        });
+        const expectedCodes = expected.map((o) => o.orderCode.trim());
+        const actualCodes = await withSheetsQuotaRetry(
+          () => readSheetOrderCodes(sheets, cfg.sheetId, tabName),
+          { label: `Tự kiểm tra tab ${tabName}`, attempts: 2, delaysMs: [12000] }
+        );
+        const same =
+          actualCodes.length === expectedCodes.length &&
+          expectedCodes.every((code, i) => code === actualCodes[i]);
+        if (!same) {
+          mismatches.push(`${tabName}: Sheet ${actualCodes.length}/${expectedCodes.length} đơn`);
         }
+      }
 
-        if (mismatches.length === 0) return { checked: true, healed: false };
+      const unsyncedCount = await prisma.order.count({
+        where: { isFake: false, syncStatus: { not: "SYNCED" } },
+      });
+      if (unsyncedCount > 0) {
+        mismatches.push(`${unsyncedCount} đơn chưa đồng bộ`);
+      }
 
-        const detail = mismatches.join("; ");
+      if (mismatches.length === 0) return { checked: true, healed: false };
+
+      const detail = mismatches.join("; ");
+      return await runSheetMutationExclusive(async () => {
         const res = await syncAllOrdersToGoogleSheetUnlocked(false);
         await prisma.syncLog
           .create({
@@ -961,7 +1027,11 @@ export function checkAndHealGoogleSheetDrift(): Promise<{
         return { checked: true, healed: res.ok, detail };
       });
     } catch (err) {
-      console.error("[sheet-guard] Lỗi tự kiểm tra Google Sheet:", err);
+      if (isSheetsQuotaError(err)) {
+        console.warn("[sheet-guard] Bỏ qua lượt kiểm tra do quota đọc Google Sheets (429), sẽ thử lại sau.");
+      } else {
+        console.error("[sheet-guard] Lỗi tự kiểm tra Google Sheet:", err);
+      }
       return { checked: false };
     } finally {
       sheetGuardRunning = false;
@@ -980,7 +1050,8 @@ export function startGoogleSheetGuardTimer(): void {
   };
 
   sheetGuardKick = setTimeout(tick, 30000);
-  sheetGuardTimer = setInterval(tick, 60000);
+  // Giãn chu kỳ tự kiểm tra để giảm request đọc (quota đang dùng chung với hệ thống nhân sự).
+  sheetGuardTimer = setInterval(tick, 120000);
 
   const unref = (handle: unknown) => {
     const maybe = handle as { unref?: () => void } | null;
