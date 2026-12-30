@@ -9,6 +9,7 @@ import {
   type OrderItem,
 } from "@/lib/order-items";
 import { isHaravanSetTitle, resolveHaravanSetForLineItem } from "@/lib/haravan-sets";
+import { extractInvoiceInfoFromText } from "@/lib/invoice-extract";
 
 export interface HaravanConfig {
   accessToken: string;
@@ -1005,9 +1006,17 @@ export async function upsertOrderFromHaravan(
     const value = hit?.value ? String(hit.value).trim() : "";
     return value || null;
   };
-  const taxCodeFromAttrs = attrValue(/mã số thuế|ma so thue|^mst$/i);
-  const companyFromAttrs = attrValue(/tên công ty|cong ty|company/i);
-  const emailFromAttrs = attrValue(/^email$/i);
+  // Thông tin xuất hóa đơn khách nhập trên Haravan (note / note_attributes)
+  const invoiceTextFromHaravan = [
+    order.note || "",
+    ...orderAttrs.map((a) => `${a?.name || ""}: ${a?.value || ""}`),
+  ].join("\n");
+  const extractedInvoice = extractInvoiceInfoFromText(invoiceTextFromHaravan);
+  const taxCodeFromAttrs =
+    attrValue(/mã số thuế|ma so thue|^mst$/i) || extractedInvoice.taxCode;
+  const companyFromAttrs =
+    attrValue(/tên công ty|cong ty|company/i) || extractedInvoice.companyName;
+  const emailFromAttrs = attrValue(/^email$/i) || extractedInvoice.email;
   const resolvedCompanyName = companyName || companyFromAttrs || null;
   const customerEmail =
     (

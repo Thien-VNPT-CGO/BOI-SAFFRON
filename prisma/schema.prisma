@@ -47,6 +47,14 @@ model Order {
   vatIssued      Boolean   @default(false)
   invoiceNumber   String?
   invoiceIssuedAt DateTime?
+  // Thông tin bên mua trên hóa đơn: tự động lấy từ Haravan/Website, có thể nhập tay đè lên
+  invoiceBuyerType      String?
+  invoiceBuyerName      String?
+  invoiceTaxCode        String?
+  invoicePhone          String?
+  invoiceAddress        String?
+  invoiceEmail          String?
+  invoiceContractNumber String?
   paymentDueDate DateTime?
 
   // File logo PDF đính kèm theo từng đơn hàng (lưu trên ổ đĩa, tên file gốc lưu ở đây)

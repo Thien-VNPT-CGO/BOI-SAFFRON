@@ -123,12 +123,50 @@ export async function PATCH(
         ? String(body.customerEmail ?? "").trim() || null
         : existing.customerEmail;
 
-    const invoiceKeys = ["vatIssued", "invoiceNumber", "invoiceIssuedAt", "customerEmail"];
+    // Thông tin bên mua trên hóa đơn (nhập tay đè lên dữ liệu tự động từ Haravan/Website)
+    const parseInvoiceOverride = (value: unknown, fallback: string | null): string | null => {
+      if (value === undefined) return fallback;
+      if (value === null) return null;
+      return String(value).trim() || null;
+    };
+    const nextInvoiceBuyerType =
+      body.invoiceBuyerType !== undefined
+        ? body.invoiceBuyerType === "CORPORATE" || body.invoiceBuyerType === "RETAIL"
+          ? body.invoiceBuyerType
+          : null
+        : existing.invoiceBuyerType;
+    const nextInvoiceBuyerName = parseInvoiceOverride(
+      body.invoiceBuyerName,
+      existing.invoiceBuyerName
+    );
+    const nextInvoiceTaxCode = parseInvoiceOverride(body.invoiceTaxCode, existing.invoiceTaxCode);
+    const nextInvoicePhone = parseInvoiceOverride(body.invoicePhone, existing.invoicePhone);
+    const nextInvoiceAddress = parseInvoiceOverride(
+      body.invoiceAddress,
+      existing.invoiceAddress
+    );
+    const nextInvoiceEmail = parseInvoiceOverride(body.invoiceEmail, existing.invoiceEmail);
+    const nextInvoiceContractNumber = parseInvoiceOverride(
+      body.invoiceContractNumber,
+      existing.invoiceContractNumber
+    );
+
+    const invoiceLocalOnlyKeys = [
+      "invoiceNumber",
+      "invoiceIssuedAt",
+      "customerEmail",
+      "invoiceBuyerType",
+      "invoiceBuyerName",
+      "invoiceTaxCode",
+      "invoicePhone",
+      "invoiceAddress",
+      "invoiceEmail",
+      "invoiceContractNumber",
+    ];
+    const invoiceKeys = ["vatIssued", ...invoiceLocalOnlyKeys];
     const onlyInvoiceMetaUpdate =
       Object.keys(body).length > 0 &&
-      Object.keys(body).every((key) =>
-        ["invoiceNumber", "invoiceIssuedAt", "customerEmail"].includes(key)
-      );
+      Object.keys(body).every((key) => invoiceLocalOnlyKeys.includes(key));
     const onlyInvoiceUpdate =
       Object.keys(body).length > 0 &&
       Object.keys(body).every((key) => invoiceKeys.includes(key));
@@ -163,6 +201,26 @@ export async function PATCH(
           : "Xóa email nhận hóa đơn"
       );
     }
+    const logInvoiceField = (
+      label: string,
+      prev: string | null,
+      next: string | null,
+      format?: (v: string) => string
+    ) => {
+      if (prev === next) return;
+      const fmt = format ?? ((v: string) => v);
+      if (next) changes.push(`${label}: ${fmt(next)}`);
+      else changes.push(`Khôi phục tự động ${label.toLowerCase()}`);
+    };
+    logInvoiceField("Loại hóa đơn", existing.invoiceBuyerType, nextInvoiceBuyerType, (v) =>
+      v === "CORPORATE" ? "Doanh nghiệp" : "Khách lẻ"
+    );
+    logInvoiceField("Tên người mua/đơn vị trên hóa đơn", existing.invoiceBuyerName, nextInvoiceBuyerName);
+    logInvoiceField("Mã số thuế trên hóa đơn", existing.invoiceTaxCode, nextInvoiceTaxCode);
+    logInvoiceField("Số hợp đồng trên hóa đơn", existing.invoiceContractNumber, nextInvoiceContractNumber);
+    logInvoiceField("Điện thoại trên hóa đơn", existing.invoicePhone, nextInvoicePhone);
+    logInvoiceField("Email nhận hóa đơn (nhập tay)", existing.invoiceEmail, nextInvoiceEmail);
+    logInvoiceField("Địa chỉ trên hóa đơn", existing.invoiceAddress, nextInvoiceAddress);
     if (body.paymentStatus && body.paymentStatus !== existing.paymentStatus) {
       changes.push(`TT thanh toán: ${existing.paymentStatus} → ${body.paymentStatus}`);
     }
@@ -244,6 +302,13 @@ export async function PATCH(
         vatIssued: nextVatIssued,
         invoiceNumber: nextInvoiceNumber,
         invoiceIssuedAt: nextInvoiceIssuedAt,
+        invoiceBuyerType: nextInvoiceBuyerType,
+        invoiceBuyerName: nextInvoiceBuyerName,
+        invoiceTaxCode: nextInvoiceTaxCode,
+        invoicePhone: nextInvoicePhone,
+        invoiceAddress: nextInvoiceAddress,
+        invoiceEmail: nextInvoiceEmail,
+        invoiceContractNumber: nextInvoiceContractNumber,
         checkedAt,
         checkedById,
         checkedByName,

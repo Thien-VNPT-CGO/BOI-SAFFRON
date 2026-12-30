@@ -14,18 +14,38 @@ import {
   Phone,
   Printer,
   Receipt,
+  RotateCcw,
   Save,
   User,
   X,
 } from "lucide-react";
 import type { SerializedOrder } from "@/components/OrdersDashboard";
-import { formatInvoiceMoney, buildInvoiceData, type InvoiceData } from "@/lib/invoice";
+import {
+  buildInvoiceData,
+  formatInvoiceMoney,
+  getAutoInvoiceBuyerType,
+  getInvoiceSourceLabel,
+  type InvoiceBuyerType,
+  type InvoiceData,
+} from "@/lib/invoice";
 
 interface Props {
   order: SerializedOrder;
   onClose: () => void;
   onSaved: (order: SerializedOrder) => void;
 }
+
+const OVERRIDE_KEYS = [
+  "invoiceBuyerType",
+  "invoiceBuyerName",
+  "invoiceTaxCode",
+  "invoiceContractNumber",
+  "invoicePhone",
+  "invoiceEmail",
+  "invoiceAddress",
+] as const;
+
+type OverrideKey = (typeof OVERRIDE_KEYS)[number];
 
 function toDateInputValue(value: string | null | undefined): string {
   if (!value) return "";
@@ -54,7 +74,36 @@ function escapeHtml(value: string | null | undefined): string {
     .replace(/'/g, "&#39;");
 }
 
-function buildPrintHtml(order: SerializedOrder, data: InvoiceData): string {
+function autoNameFor(order: SerializedOrder, type: InvoiceBuyerType): string {
+  if (type === "CORPORATE") {
+    return order.companyName?.trim() || order.customerName?.trim() || "";
+  }
+  return order.customerName?.trim() || "";
+}
+
+function autoTaxFor(order: SerializedOrder, type: InvoiceBuyerType): string {
+  return type === "CORPORATE" ? order.taxCode?.trim() || "" : "";
+}
+
+function autoContractFor(order: SerializedOrder, type: InvoiceBuyerType): string {
+  return type === "CORPORATE" ? order.contractNumber?.trim() || "" : "";
+}
+
+function effectiveTypeFor(order: SerializedOrder): InvoiceBuyerType {
+  if (order.invoiceBuyerType === "CORPORATE" || order.invoiceBuyerType === "RETAIL") {
+    return order.invoiceBuyerType;
+  }
+  return getAutoInvoiceBuyerType(order);
+}
+
+/** Giá trị nhập tay: trùng với dữ liệu tự động hoặc để trống thì coi như dùng tự động (null) */
+function toOverride(current: string, autoValue: string): string | null {
+  const v = current.trim();
+  if (!v) return null;
+  return v === autoValue.trim() ? null : v;
+}
+
+function buildPrintHtml(data: InvoiceData): string {
   const itemRows = data.lines
     .map((line) => {
       const sub =
@@ -74,13 +123,13 @@ function buildPrintHtml(order: SerializedOrder, data: InvoiceData): string {
   const buyerRows = [
     data.kind === "VAT"
       ? `<div class="row"><span class="k">Đơn vị mua hàng:</span><span class="v">${escapeHtml(
-          data.buyer.name
+          data.buyer.name || "—"
         )}</span></div>
          <div class="row"><span class="k">Mã số thuế:</span><span class="v">${escapeHtml(
            data.buyer.taxCode || "—"
          )}</span></div>`
       : `<div class="row"><span class="k">Họ và tên người mua:</span><span class="v">${escapeHtml(
-          data.buyer.name
+          data.buyer.name || "—"
         )}</span></div>`,
     data.kind === "VAT"
       ? `<div class="row"><span class="k">Người liên hệ:</span><span class="v">${escapeHtml(
@@ -179,7 +228,7 @@ function buildPrintHtml(order: SerializedOrder, data: InvoiceData): string {
       </div>
       <div class="box">
         <h3>Bên mua (${escapeHtml(data.kindLabel)})</h3>
-        ${buyerRows}
+        ${buyerRows || `<div class="row"><span class="v">—</span></div>`}
       </div>
     </div>
 
@@ -254,14 +303,27 @@ function buildPrintHtml(order: SerializedOrder, data: InvoiceData): string {
 }
 
 export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
+  const autoType = useMemo(() => getAutoInvoiceBuyerType(order), [order]);
+  const initialType = effectiveTypeFor(order);
+
   const [issued, setIssued] = useState(order.vatIssued);
-  const [invoiceNumber, setInvoiceNumber] = useState(
-    order.invoiceNumber || `BS-${order.orderCode}`
-  );
+  const [invoiceNumber, setInvoiceNumber] = useState(order.invoiceNumber || "");
   const [invoiceDate, setInvoiceDate] = useState(
     toDateInputValue(order.invoiceIssuedAt) || (order.vatIssued ? todayDateInputValue() : "")
   );
-  const [email, setEmail] = useState(order.customerEmail || "");
+  const [buyerType, setBuyerType] = useState<InvoiceBuyerType>(initialType);
+  const [buyerName, setBuyerName] = useState(
+    order.invoiceBuyerName || autoNameFor(order, initialType)
+  );
+  const [taxCode, setTaxCode] = useState(
+    order.invoiceTaxCode || autoTaxFor(order, initialType)
+  );
+  const [contractNumber, setContractNumber] = useState(
+    order.invoiceContractNumber || autoContractFor(order, initialType)
+  );
+  const [phone, setPhone] = useState(order.invoicePhone || order.phone || "");
+  const [email, setEmail] = useState(order.invoiceEmail || order.customerEmail || "");
+  const [address, setAddress] = useState(order.invoiceAddress || order.address || "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
@@ -274,11 +336,47 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [saving, onClose]);
 
+  const autoName = autoNameFor(order, buyerType);
+  const autoTax = autoTaxFor(order, buyerType);
+  const autoContract = autoContractFor(order, buyerType);
+  const autoPhone = order.phone?.trim() || "";
+  const autoEmail = order.customerEmail?.trim() || "";
+  const autoAddress = order.address?.trim() || "";
+
+  // Giá trị nhập tay thực tế sẽ gửi lên server (null = dùng dữ liệu tự động)
+  const localOverrides = useMemo<Record<OverrideKey, string | null>>(
+    () => ({
+      invoiceBuyerType: buyerType !== autoType ? buyerType : null,
+      invoiceBuyerName: toOverride(buyerName, autoName),
+      invoiceTaxCode: toOverride(taxCode, autoTax),
+      invoiceContractNumber: toOverride(contractNumber, autoContract),
+      invoicePhone: toOverride(phone, autoPhone),
+      invoiceEmail: toOverride(email, autoEmail),
+      invoiceAddress: toOverride(address, autoAddress),
+    }),
+    [
+      buyerType,
+      autoType,
+      buyerName,
+      autoName,
+      taxCode,
+      autoTax,
+      contractNumber,
+      autoContract,
+      phone,
+      autoPhone,
+      email,
+      autoEmail,
+      address,
+      autoAddress,
+    ]
+  );
+
   const previewOrder = useMemo<SerializedOrder>(() => {
     const normalizedDate = invoiceDate ? new Date(`${invoiceDate}T00:00:00`) : null;
     return {
       ...order,
-      customerEmail: email.trim() || null,
+      ...localOverrides,
       vatIssued: issued,
       invoiceNumber: invoiceNumber.trim() || null,
       invoiceIssuedAt:
@@ -286,9 +384,61 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
           ? normalizedDate.toISOString()
           : null,
     };
-  }, [order, issued, invoiceNumber, invoiceDate, email]);
+  }, [order, localOverrides, issued, invoiceNumber, invoiceDate]);
 
   const data = useMemo(() => buildInvoiceData(previewOrder), [previewOrder]);
+  const sourceLabel = getInvoiceSourceLabel(order.source);
+
+  function syncStatesFromOrder(updated: SerializedOrder) {
+    const nextType = effectiveTypeFor(updated);
+    setBuyerType(nextType);
+    setBuyerName(updated.invoiceBuyerName || autoNameFor(updated, nextType));
+    setTaxCode(updated.invoiceTaxCode || autoTaxFor(updated, nextType));
+    setContractNumber(updated.invoiceContractNumber || autoContractFor(updated, nextType));
+    setPhone(updated.invoicePhone || updated.phone || "");
+    setEmail(updated.invoiceEmail || updated.customerEmail || "");
+    setAddress(updated.invoiceAddress || updated.address || "");
+    setIssued(updated.vatIssued);
+    setInvoiceNumber(updated.invoiceNumber || "");
+    setInvoiceDate(
+      toDateInputValue(updated.invoiceIssuedAt) ||
+        (updated.vatIssued ? todayDateInputValue() : "")
+    );
+  }
+
+  function handleTypeChange(next: InvoiceBuyerType) {
+    if (next === buyerType) return;
+    setBuyerType(next);
+    // Trường nào đang là dữ liệu tự động của loại cũ thì đổi theo dữ liệu tự động của loại mới
+    setBuyerName((prev) => {
+      const v = prev.trim();
+      return !v || v === autoNameFor(order, buyerType).trim()
+        ? autoNameFor(order, next)
+        : prev;
+    });
+    setTaxCode((prev) => {
+      const v = prev.trim();
+      return !v || v === autoTaxFor(order, buyerType).trim() ? autoTaxFor(order, next) : prev;
+    });
+    setContractNumber((prev) => {
+      const v = prev.trim();
+      return !v || v === autoContractFor(order, buyerType).trim()
+        ? autoContractFor(order, next)
+        : prev;
+    });
+  }
+
+  function handleResetAuto() {
+    setBuyerType(autoType);
+    setBuyerName(autoNameFor(order, autoType));
+    setTaxCode(autoTaxFor(order, autoType));
+    setContractNumber(autoContractFor(order, autoType));
+    setPhone(order.phone || "");
+    setEmail(order.customerEmail || "");
+    setAddress(order.address || "");
+    setSavedMessage("Đã khôi phục toàn bộ thông tin bên mua theo dữ liệu tự động từ đơn hàng.");
+    setError(null);
+  }
 
   async function handleSave() {
     setSaving(true);
@@ -304,8 +454,11 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
       const existingDateInput = toDateInputValue(order.invoiceIssuedAt);
       if (issued && invoiceDate !== existingDateInput) patch.invoiceIssuedAt = nextDateIso;
       if (!issued && order.invoiceIssuedAt) patch.invoiceIssuedAt = null;
-      const nextEmail = email.trim() || null;
-      if (nextEmail !== (order.customerEmail || null)) patch.customerEmail = nextEmail;
+      for (const key of OVERRIDE_KEYS) {
+        const nextVal = localOverrides[key];
+        const prevVal = (order[key] ?? null) as string | null;
+        if ((nextVal ?? null) !== (prevVal ?? null)) patch[key] = nextVal;
+      }
 
       if (Object.keys(patch).length === 0) {
         setSavedMessage("Thông tin hóa đơn không có thay đổi.");
@@ -329,39 +482,57 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
         throw new Error(body.error || "Không thể lưu thông tin xuất hóa đơn.");
       }
       onSaved(body.order);
-      if (patch.vatIssued !== undefined) {
-        setInvoiceDate(
-          body.order.invoiceIssuedAt
-            ? toDateInputValue(body.order.invoiceIssuedAt)
-            : issued
-            ? todayDateInputValue()
-            : ""
-        );
-      }
+      syncStatesFromOrder(body.order);
       setSavedMessage("Đã lưu thông tin xuất hóa đơn.");
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Không thể lưu thông tin xuất hóa đơn."
-      );
+      setError(err instanceof Error ? err.message : "Không thể lưu thông tin xuất hóa đơn.");
     } finally {
       setSaving(false);
     }
   }
 
   function handlePrint() {
-    const printWindow = window.open("", "_blank", "width=920,height=1200");
+    const printWindow = window.open("", "_blank", "width=920,1200");
     if (!printWindow) {
       setError("Trình duyệt đang chặn cửa sổ in. Vui lòng cho phép popup rồi thử lại.");
       return;
     }
     printWindow.document.open();
-    printWindow.document.write(buildPrintHtml(previewOrder, data));
+    printWindow.document.write(buildPrintHtml(data));
     printWindow.document.close();
     printWindow.focus();
   }
 
   const inputCls =
     "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-rose-400 focus:ring-2 focus:ring-rose-100";
+
+  const fieldBadge = (isManual: boolean) =>
+    isManual
+      ? "rounded bg-amber-100 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-amber-800"
+      : "rounded bg-slate-100 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-slate-500";
+
+  const labelCls =
+    "mb-1 flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500";
+
+  const manualName = buyerName.trim() !== autoName.trim() && buyerName.trim() !== "";
+  const manualTax =
+    buyerType === "CORPORATE" && taxCode.trim() !== autoTax.trim() && taxCode.trim() !== "";
+  const manualContract =
+    buyerType === "CORPORATE" &&
+    contractNumber.trim() !== autoContract.trim() &&
+    contractNumber.trim() !== "";
+  const manualPhone = phone.trim() !== autoPhone && phone.trim() !== "";
+  const manualEmail = email.trim() !== autoEmail && email.trim() !== "";
+  const manualAddress = address.trim() !== autoAddress && address.trim() !== "";
+  const manualType = buyerType !== autoType;
+  const hasAnyManual =
+    manualName ||
+    manualTax ||
+    manualContract ||
+    manualPhone ||
+    manualEmail ||
+    manualAddress ||
+    manualType;
 
   return (
     <div
@@ -392,7 +563,7 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
               </span>
               <span
                 className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
-                  order.customerType === "CORPORATE"
+                  data.kind === "VAT"
                     ? "bg-amber-100 text-amber-800"
                     : "bg-sky-50 text-sky-700"
                 }`}
@@ -401,8 +572,8 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
               </span>
             </h2>
             <p className="mt-1 text-[11px] text-slate-500">
-              Thông tin được lấy tự động từ đơn hàng; bạn có thể chỉnh sửa số hóa đơn, ngày xuất
-              và email nhận hóa đơn.
+              Tự động lấy từ <strong className="text-slate-700">{sourceLabel}</strong>; trường nào
+              nền tảng không có, bạn nhập tay ngay bên dưới (dữ liệu nhập tay được ưu tiên lưu lại).
             </p>
           </div>
           <button
@@ -419,10 +590,70 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
         <div className="orders-scroll flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
           {/* Form thông tin xuất hóa đơn */}
           <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="rounded-full bg-rose-50 px-2 py-0.5 font-bold text-rose-700">
+                  Nguồn: {sourceLabel}
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 font-semibold ${
+                    hasAnyManual
+                      ? "bg-amber-100 text-amber-800"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {hasAnyManual ? "Có thông tin nhập tay" : "Đang dùng dữ liệu tự động"}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetAuto}
+                disabled={saving}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Khôi phục dữ liệu tự động
+              </button>
+            </div>
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {/* Loại hóa đơn */}
+              <div className="sm:col-span-2">
+                <span className={labelCls}>
+                  <span>Loại hóa đơn</span>
+                  <span className={fieldBadge(manualType)}>
+                    {manualType ? "Nhập tay" : "Tự động"}
+                  </span>
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(["RETAIL", "CORPORATE"] as InvoiceBuyerType[]).map((type) => {
+                    const active = buyerType === type;
+                    return (
+                      <button
+                        key={type}
+                        type="button"
+                        onClick={() => handleTypeChange(type)}
+                        disabled={saving}
+                        className={`cursor-pointer rounded-lg border px-3 py-2 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                          active
+                            ? type === "CORPORATE"
+                              ? "border-amber-300 bg-amber-50 text-amber-800"
+                              : "border-sky-300 bg-sky-50 text-sky-700"
+                            : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
+                        }`}
+                      >
+                        {type === "CORPORATE" ? "Doanh nghiệp (GTGT)" : "Khách lẻ"}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <label className="block">
-                <span className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                  <Hash className="h-3.5 w-3.5" /> Số hóa đơn
+                <span className={labelCls}>
+                  <span className="flex items-center gap-1.5">
+                    <Hash className="h-3.5 w-3.5" /> Số hóa đơn
+                  </span>
                 </span>
                 <input
                   type="text"
@@ -433,8 +664,10 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
                 />
               </label>
               <label className="block">
-                <span className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                  <CalendarDays className="h-3.5 w-3.5" /> Ngày xuất hóa đơn
+                <span className={labelCls}>
+                  <span className="flex items-center gap-1.5">
+                    <CalendarDays className="h-3.5 w-3.5" /> Ngày xuất hóa đơn
+                  </span>
                 </span>
                 <input
                   type="date"
@@ -444,9 +677,94 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
                   className={`${inputCls} disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400`}
                 />
               </label>
+
+              <label className="block sm:col-span-2">
+                <span className={labelCls}>
+                  <span className="flex items-center gap-1.5">
+                    <span className="inline-flex h-3.5 w-3.5 items-center justify-center">
+                      {buyerType === "CORPORATE" ? (
+                        <Building2 className="h-3.5 w-3.5" />
+                      ) : (
+                        <User className="h-3.5 w-3.5" />
+                      )}
+                    </span>
+                    {buyerType === "CORPORATE" ? "Đơn vị mua hàng" : "Họ tên người mua"}
+                  </span>
+                  <span className={fieldBadge(manualName)}>
+                    {manualName ? "Nhập tay" : "Tự động"}
+                  </span>
+                </span>
+                <input
+                  type="text"
+                  value={buyerName}
+                  onChange={(e) => setBuyerName(e.target.value)}
+                  placeholder={
+                    buyerType === "CORPORATE" ? "Tên công ty / doanh nghiệp" : "Họ tên khách hàng"
+                  }
+                  className={inputCls}
+                />
+              </label>
+
+              {buyerType === "CORPORATE" && (
+                <>
+                  <label className="block">
+                    <span className={labelCls}>
+                      <span>Mã số thuế</span>
+                      <span className={fieldBadge(manualTax)}>
+                        {manualTax ? "Nhập tay" : "Tự động"}
+                      </span>
+                    </span>
+                    <input
+                      type="text"
+                      value={taxCode}
+                      onChange={(e) => setTaxCode(e.target.value)}
+                      placeholder="VD: 0312345678"
+                      className={inputCls}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className={labelCls}>
+                      <span>Số hợp đồng</span>
+                      <span className={fieldBadge(manualContract)}>
+                        {manualContract ? "Nhập tay" : "Tự động"}
+                      </span>
+                    </span>
+                    <input
+                      type="text"
+                      value={contractNumber}
+                      onChange={(e) => setContractNumber(e.target.value)}
+                      placeholder="Số hợp đồng (nếu có)"
+                      className={inputCls}
+                    />
+                  </label>
+                </>
+              )}
+
               <label className="block">
-                <span className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                  <Mail className="h-3.5 w-3.5" /> Email nhận hóa đơn
+                <span className={labelCls}>
+                  <span className="flex items-center gap-1.5">
+                    <Phone className="h-3.5 w-3.5" /> Điện thoại
+                  </span>
+                  <span className={fieldBadge(manualPhone)}>
+                    {manualPhone ? "Nhập tay" : "Tự động"}
+                  </span>
+                </span>
+                <input
+                  type="text"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="Số điện thoại"
+                  className={inputCls}
+                />
+              </label>
+              <label className="block">
+                <span className={labelCls}>
+                  <span className="flex items-center gap-1.5">
+                    <Mail className="h-3.5 w-3.5" /> Email nhận hóa đơn
+                  </span>
+                  <span className={fieldBadge(manualEmail)}>
+                    {manualEmail ? "Nhập tay" : "Tự động"}
+                  </span>
                 </span>
                 <input
                   type="email"
@@ -456,9 +774,28 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
                   className={inputCls}
                 />
               </label>
+
+              <label className="block sm:col-span-2">
+                <span className={labelCls}>
+                  <span className="flex items-center gap-1.5">
+                    <MapPin className="h-3.5 w-3.5" /> Địa chỉ trên hóa đơn
+                  </span>
+                  <span className={fieldBadge(manualAddress)}>
+                    {manualAddress ? "Nhập tay" : "Tự động"}
+                  </span>
+                </span>
+                <input
+                  type="text"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="Địa chỉ xuất hóa đơn"
+                  className={inputCls}
+                />
+              </label>
+
               <div className="flex flex-col justify-end">
-                <span className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                  Trạng thái xuất
+                <span className={labelCls}>
+                  <span>Trạng thái xuất</span>
                 </span>
                 <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700">
                   <input
@@ -476,6 +813,7 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
                 </label>
               </div>
             </div>
+
             {(error || savedMessage) && (
               <div className="mt-3">
                 {error && (
@@ -543,16 +881,23 @@ export default function OrderInvoiceModal({ order, onClose, onSaved }: Props) {
               </div>
 
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                <h3 className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-rose-700">
-                  {order.customerType === "CORPORATE" ? (
-                    <Building2 className="h-3.5 w-3.5" />
-                  ) : (
-                    <User className="h-3.5 w-3.5" />
-                  )}
-                  Bên mua ({data.kindLabel})
+                <h3 className="mb-2 flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wide text-rose-700">
+                  <span className="inline-flex items-center gap-1.5">
+                    {data.kind === "VAT" ? (
+                      <Building2 className="h-3.5 w-3.5" />
+                    ) : (
+                      <User className="h-3.5 w-3.5" />
+                    )}
+                    Bên mua ({data.kindLabel})
+                  </span>
+                  <span className="rounded bg-white px-1.5 py-0.5 text-[9.5px] font-semibold normal-case tracking-normal text-slate-500">
+                    {data.buyer.hasManualOverrides
+                      ? "Tự động + nhập tay"
+                      : `Tự động · ${data.buyer.sourceLabel}`}
+                  </span>
                 </h3>
                 <dl className="space-y-1.5 text-xs">
-                  {order.customerType === "CORPORATE" ? (
+                  {data.kind === "VAT" ? (
                     <>
                       <div>
                         <dt className="text-slate-400">Đơn vị mua hàng</dt>

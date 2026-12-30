@@ -45,6 +45,7 @@ import {
   parseOrderItemsJson,
   type OrderItem,
 } from "@/lib/order-items";
+import { buildInvoiceData } from "@/lib/invoice";
 
 interface OrderLogEntry {
   id: string;
@@ -364,6 +365,7 @@ export default function OrderDetailModal({
 
   // Gộp các thay đổi thông tin xuất hóa đơn vừa lưu để hiển thị ngay trong popup
   const viewOrder: SerializedOrder = { ...order, ...invoiceOverride };
+  const invoiceData = buildInvoiceData(viewOrder);
 
   const sourceMeta = SOURCE_LABELS[order.source] || SOURCE_LABELS.OTHER;
   const paymentMeta = PAYMENT_STATUS_META[order.paymentStatus];
@@ -601,13 +603,13 @@ export default function OrderDetailModal({
                     )}
                   </Field>
                   <Field label="Email nhận hóa đơn" className="sm:col-span-2">
-                    {viewOrder.customerEmail ? (
+                    {invoiceData.buyer.email ? (
                       <a
-                        href={`mailto:${viewOrder.customerEmail}`}
+                        href={`mailto:${invoiceData.buyer.email}`}
                         className="inline-flex items-center gap-1.5 font-semibold text-rose-700 hover:underline"
                       >
                         <Mail className="h-3.5 w-3.5" />
-                        {viewOrder.customerEmail}
+                        {invoiceData.buyer.email}
                       </a>
                     ) : (
                       <span className="text-slate-400">—</span>
@@ -824,7 +826,9 @@ export default function OrderDetailModal({
                 title="Thông tin xuất hóa đơn"
                 extra={
                   <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10.5px] font-bold text-rose-700">
-                    Tự động từ đơn hàng
+                    {invoiceData.buyer.hasManualOverrides
+                      ? `Nhập tay + ${invoiceData.buyer.sourceLabel}`
+                      : `Tự động · ${invoiceData.buyer.sourceLabel}`}
                   </span>
                 }
               >
@@ -832,12 +836,12 @@ export default function OrderDetailModal({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span
                       className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                        viewOrder.customerType === "CORPORATE"
+                        invoiceData.kind === "VAT"
                           ? "border-amber-200 bg-amber-50 text-amber-800"
                           : "border-sky-200 bg-sky-50 text-sky-700"
                       }`}
                     >
-                      {viewOrder.customerType === "CORPORATE"
+                      {invoiceData.kind === "VAT"
                         ? "Doanh nghiệp · Hóa đơn GTGT"
                         : "Khách lẻ · Hóa đơn bán hàng"}
                     </span>
@@ -877,31 +881,33 @@ export default function OrderDetailModal({
                       )}
                     </Field>
                     <Field label="Email nhận hóa đơn" className="sm:col-span-2">
-                      {viewOrder.customerEmail ? (
+                      {invoiceData.buyer.email ? (
                         <a
-                          href={`mailto:${viewOrder.customerEmail}`}
+                          href={`mailto:${invoiceData.buyer.email}`}
                           className="inline-flex items-center gap-1.5 font-semibold text-rose-700 hover:underline"
                         >
                           <Mail className="h-3.5 w-3.5" />
-                          {viewOrder.customerEmail}
+                          {invoiceData.buyer.email}
                         </a>
                       ) : (
                         <span className="text-slate-400">Chưa có email</span>
                       )}
                     </Field>
-                    {viewOrder.customerType === "CORPORATE" ? (
+                    {invoiceData.kind === "VAT" ? (
                       <>
                         <Field label="Đơn vị mua hàng" className="sm:col-span-2">
                           <span className="inline-flex items-center gap-1.5 font-semibold text-amber-900">
                             <Building2 className="h-3.5 w-3.5 shrink-0" />
-                            {viewOrder.companyName || viewOrder.customerName || "—"}
+                            {invoiceData.buyer.name || "—"}
                           </span>
                         </Field>
                         <Field label="Mã số thuế">
-                          {viewOrder.taxCode || <span className="text-slate-400">—</span>}
+                          {invoiceData.buyer.taxCode || (
+                            <span className="text-slate-400">—</span>
+                          )}
                         </Field>
                         <Field label="Số hợp đồng">
-                          {viewOrder.contractNumber || (
+                          {invoiceData.buyer.contractNumber || (
                             <span className="text-slate-400">—</span>
                           )}
                         </Field>
@@ -910,10 +916,20 @@ export default function OrderDetailModal({
                       <Field label="Người mua hàng" className="sm:col-span-2">
                         <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
                           <User className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                          {viewOrder.customerName || "—"}
+                          {invoiceData.buyer.name || "—"}
                         </span>
                       </Field>
                     )}
+                    <Field label="Điện thoại trên hóa đơn">
+                      {invoiceData.buyer.phone || (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </Field>
+                    <Field label="Địa chỉ trên hóa đơn">
+                      {invoiceData.buyer.address || (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </Field>
                   </div>
 
                   <button
@@ -922,7 +938,7 @@ export default function OrderDetailModal({
                     className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-bold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100"
                   >
                     <Printer className="h-4 w-4" />
-                    Xem đầy đủ &amp; in hóa đơn
+                    Xem đầy đủ, nhập tay &amp; in hóa đơn
                   </button>
                 </div>
               </Section>

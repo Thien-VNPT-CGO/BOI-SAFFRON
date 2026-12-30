@@ -108,6 +108,14 @@ export interface SerializedOrder {
   invoiceNumber: string | null;
   /** Thời điểm xuất hóa đơn */
   invoiceIssuedAt: string | null;
+  /** Thông tin bên mua trên hóa đơn nhập tay (null = tự động lấy từ đơn hàng) */
+  invoiceBuyerType: string | null;
+  invoiceBuyerName: string | null;
+  invoiceTaxCode: string | null;
+  invoicePhone: string | null;
+  invoiceAddress: string | null;
+  invoiceEmail: string | null;
+  invoiceContractNumber: string | null;
   sheetName: string;
   syncStatus: string;
   createdAt: string;

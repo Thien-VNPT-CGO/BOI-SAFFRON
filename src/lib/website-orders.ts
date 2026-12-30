@@ -9,6 +9,7 @@ import {
   serializeOrderItems,
   type OrderItem,
 } from "@/lib/order-items";
+import { extractInvoiceInfoFromText } from "@/lib/invoice-extract";
 
 /* ============================================================================
  *  KẾT NỐI WEBSITE QUẢN TRỊ BOISAFFRON.VN (REALTIME POLLING)
@@ -1504,7 +1505,7 @@ function mapWebsiteOrderStatus(detail: WebsiteOrderDetail, card: WebsiteOrderCar
 interface MappedWebsiteOrder {
   orderCode: string;
   externalId: string;
-  customerType: "RETAIL";
+  customerType: "RETAIL" | "CORPORATE";
   source: "WEBSITE";
   salesRep: string;
   paymentStatus: string;
@@ -1516,6 +1517,8 @@ interface MappedWebsiteOrder {
   phone: string;
   address: string | null;
   customerEmail: string | null;
+  companyName: string | null;
+  taxCode: string | null;
   itemsSummary: string;
   itemsJson: string;
   sheetName: string;
@@ -1533,10 +1536,20 @@ function mapWebsiteDetailToOrder(
   const remainingAmount = Math.max(0, totalAmount - depositAmount);
   const orderStatus = mapWebsiteOrderStatus(detail, card);
 
+  // Ghi chú đơn trên website có thể chứa thông tin xuất hóa đơn (công ty, MST, email)
+  const invoiceFromNote = extractInvoiceInfoFromText(detail.note);
+  const isCorporate =
+    Boolean(invoiceFromNote.taxCode) ||
+    Boolean(
+      invoiceFromNote.companyName && /hóa\s*đơn|hoá\s*đơn|invoice|vat/i.test(detail.note || "")
+    );
+  const customerName = detail.customerName || card.customerName || "Khách website";
+  const customerEmail = detail.email?.trim() || invoiceFromNote.email || null;
+
   return {
     orderCode: `WEB-${card.id}`,
     externalId: `${WEBSITE_EXTERNAL_ID_PREFIX}${card.id}`,
-    customerType: "RETAIL",
+    customerType: isCorporate ? "CORPORATE" : "RETAIL",
     source: "WEBSITE",
     salesRep: "Website boisaffron.vn",
     paymentStatus,
@@ -1544,13 +1557,15 @@ function mapWebsiteDetailToOrder(
     totalAmount,
     depositAmount,
     remainingAmount,
-    customerName: detail.customerName || card.customerName || "Khách website",
+    customerName,
     phone: detail.phone || card.phone || "",
     address: detail.address || card.address || null,
-    customerEmail: detail.email?.trim() || null,
+    customerEmail,
+    companyName: isCorporate ? invoiceFromNote.companyName || customerName : null,
+    taxCode: isCorporate ? invoiceFromNote.taxCode : null,
     itemsSummary: detail.itemsSummary || `Đơn hàng website ${card.code}`,
     itemsJson: serializeOrderItems(detail.items),
-    sheetName: "Khach_Le",
+    sheetName: isCorporate ? "Doanh_Nghiep" : "Khach_Le",
     notes: detail.note || null,
     orderDate: detail.orderDate,
     orderDateOnly: detail.orderDateOnly,
@@ -1753,6 +1768,9 @@ async function backfillWebsiteOrderItems(cfg: WebsiteConfig): Promise<number> {
       itemsSummary: true,
       itemsJson: true,
       customerEmail: true,
+      companyName: true,
+      taxCode: true,
+      customerType: true,
     },
     orderBy: { createdAt: "desc" },
     take: 80,
@@ -1784,6 +1802,8 @@ async function backfillWebsiteOrderItems(cfg: WebsiteConfig): Promise<number> {
     const existingItems = parseOrderItemsJson(row.itemsJson);
     let nextItems: OrderItem[] | null = needItems ? null : existingItems;
     let detailEmail: string | null = null;
+    let detailTaxCode: string | null = null;
+    let detailCompanyName: string | null = null;
 
     const failedAt = failureCache.get(orderId);
     const detailRecentlyFailed =
@@ -1792,7 +1812,10 @@ async function backfillWebsiteOrderItems(cfg: WebsiteConfig): Promise<number> {
       detailFetches++;
       try {
         const detail = await fetchOrderDetail(cfg, orderId);
-        detailEmail = detail.email?.trim() || null;
+        const extractedFromNote = extractInvoiceInfoFromText(detail.note);
+        detailEmail = detail.email?.trim() || extractedFromNote.email || null;
+        detailTaxCode = extractedFromNote.taxCode;
+        detailCompanyName = extractedFromNote.companyName;
         if (needEmail) probeCache.set(orderId, now);
         if (needItems && detail.items.length > 0) {
           nextItems = mergeWebsiteItems(detail.items, existingItems);
@@ -1811,13 +1834,26 @@ async function backfillWebsiteOrderItems(cfg: WebsiteConfig): Promise<number> {
     }
 
     const nextEmail = detailEmail || row.customerEmail || null;
+    const nextTaxCode = row.taxCode || detailTaxCode || null;
+    const nextCompanyName = row.companyName || detailCompanyName || null;
+    const becomeCorporate = Boolean(detailTaxCode) && row.customerType !== "CORPORATE";
     const nextItemsJson =
       needItems && nextItems && nextItems.length > 0
         ? serializeOrderItems(nextItems)
         : row.itemsJson;
     const itemsChanged = nextItemsJson !== row.itemsJson;
     const emailChanged = (nextEmail || null) !== (row.customerEmail || null);
-    if (!itemsChanged && !emailChanged) continue;
+    const taxCodeChanged = (nextTaxCode || null) !== (row.taxCode || null);
+    const companyNameChanged = (nextCompanyName || null) !== (row.companyName || null);
+    if (
+      !itemsChanged &&
+      !emailChanged &&
+      !taxCodeChanged &&
+      !companyNameChanged &&
+      !becomeCorporate
+    ) {
+      continue;
+    }
 
     try {
       await prisma.order.update({
@@ -1825,6 +1861,11 @@ async function backfillWebsiteOrderItems(cfg: WebsiteConfig): Promise<number> {
         data: {
           ...(itemsChanged ? { itemsJson: nextItemsJson } : {}),
           ...(emailChanged ? { customerEmail: nextEmail } : {}),
+          ...(taxCodeChanged ? { taxCode: nextTaxCode } : {}),
+          ...(companyNameChanged ? { companyName: nextCompanyName } : {}),
+          ...(becomeCorporate
+            ? { customerType: "CORPORATE", sheetName: "Doanh_Nghiep" }
+            : {}),
         },
       });
       filled++;
@@ -1897,6 +1938,8 @@ async function upsertWebsiteOrder(
         phone: mapped.phone,
         address: mapped.address,
         customerEmail: mapped.customerEmail,
+        companyName: mapped.companyName,
+        taxCode: mapped.taxCode,
         itemsSummary: mapped.itemsSummary,
         itemsJson: mapped.itemsJson,
         notes: mapped.notes,
@@ -1934,6 +1977,8 @@ async function upsertWebsiteOrder(
   const nextAddress = mapped.address || existing.address;
   const nextItems = mapped.itemsSummary || existing.itemsSummary;
   const nextEmail = mapped.customerEmail || existing.customerEmail || null;
+  const nextCompanyName = mapped.companyName || existing.companyName || null;
+  const nextTaxCode = mapped.taxCode || existing.taxCode || null;
   const fieldsChanged =
     existing.customerType !== mapped.customerType ||
     existing.source !== mapped.source ||
@@ -1946,6 +1991,8 @@ async function upsertWebsiteOrder(
     existing.phone !== mapped.phone ||
     (existing.address || null) !== (nextAddress || null) ||
     (existing.customerEmail || null) !== nextEmail ||
+    (existing.companyName || null) !== nextCompanyName ||
+    (existing.taxCode || null) !== nextTaxCode ||
     existing.itemsSummary !== nextItems ||
     (existing.itemsJson ?? null) !== mapped.itemsJson ||
     existing.sheetName !== mapped.sheetName;
@@ -1971,6 +2018,8 @@ async function upsertWebsiteOrder(
       phone: mapped.phone,
       address: nextAddress,
       customerEmail: nextEmail,
+      companyName: nextCompanyName,
+      taxCode: nextTaxCode,
       itemsSummary: nextItems,
       itemsJson: mapped.itemsJson,
       sheetName: mapped.sheetName,
