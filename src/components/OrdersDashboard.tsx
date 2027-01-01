@@ -165,6 +165,39 @@ function buildPageItems(current: number, total: number): PageItem[] {
 const PAGE_ARROW_CLASS =
   "h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition enabled:hover:border-rose-200 enabled:hover:bg-rose-50 enabled:hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-40";
 
+/**
+ * So sánh mã đơn theo thứ tự số tự nhiên giảm dần (mã lớn/mới hơn lên trước):
+ * HRV-14298 → HRV-14297 → ... → WEB-1328 → WEB-1327.
+ * Dùng thứ tự cố định theo mã đơn ở mọi tab để danh sách không nhảy khi
+ * kiểm tra đơn, đổi trạng thái hay đồng bộ realtime.
+ */
+function compareOrderCodesDesc(a: string, b: string): number {
+  const parseCode = (code: string) => {
+    const normalized = (code || "").trim().toUpperCase();
+    const dashIndex = normalized.indexOf("-");
+    const prefix = dashIndex >= 0 ? normalized.slice(0, dashIndex) : normalized;
+    const body = dashIndex >= 0 ? normalized.slice(dashIndex + 1) : "";
+    const numbers = (body.match(/\d+/g) || []).map((part) => Number(part));
+    return { normalized, prefix, body, numbers };
+  };
+  const pa = parseCode(a);
+  const pb = parseCode(b);
+  const maxLen = Math.max(pa.numbers.length, pb.numbers.length);
+  for (let i = 0; i < maxLen; i++) {
+    const na = pa.numbers[i];
+    const nb = pb.numbers[i];
+    if (na === undefined && nb === undefined) break;
+    if (na === undefined) return 1;
+    if (nb === undefined) return -1;
+    if (na !== nb) return nb - na;
+  }
+  return (
+    pb.normalized.localeCompare(pa.normalized, "vi", { numeric: true, sensitivity: "base" }) ||
+    pb.body.localeCompare(pa.body, "vi", { sensitivity: "base" }) ||
+    pb.prefix.localeCompare(pa.prefix, "vi", { sensitivity: "base" })
+  );
+}
+
 export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
   const [orders, setOrders] = useState<SerializedOrder[]>(initialOrders);
   const [user, setUser] = useState<SafeUser>(initialUser);
@@ -620,17 +653,6 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
 
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const timestamp = (value: string | null | undefined) => {
-      if (!value) return 0;
-      const t = Date.parse(value);
-      return Number.isFinite(t) ? t : 0;
-    };
-    // Sắp xếp đơn mới nhất lên đầu, đơn cũ dần về sau (giống thứ tự server trả về,
-    // đồng thời giữ đúng thứ tự khi vừa tạo đơn mới hoặc nhận cập nhật realtime).
-    const newestFirst = (a: SerializedOrder, b: SerializedOrder) =>
-      timestamp(b.createdAt) - timestamp(a.createdAt) ||
-      timestamp(b.deliveryDate) - timestamp(a.deliveryDate) ||
-      b.orderCode.localeCompare(a.orderCode, "vi");
     const isCheckedTab = activeTab === "CHECKED";
     const isFakeTab = activeTab === "FAKE";
     return orders.filter((o) => {
@@ -675,17 +697,10 @@ export default function OrdersDashboard({ initialOrders, initialUser }: Props) {
       }
 
       return true;
-    }).sort((a, b) => {
-      if (activeTab === "CHECKED") {
-        // Tab đã kiểm tra: đơn vừa xác nhận kiểm tra xong hiển thị lên đầu
-        return timestamp(b.checkedAt) - timestamp(a.checkedAt) || newestFirst(a, b);
-      }
-      if (activeTab === "FAKE") {
-        // Tab đơn ảo: đơn vừa chuyển vào hiển thị lên đầu
-        return timestamp(b.fakeMarkedAt) - timestamp(a.fakeMarkedAt) || newestFirst(a, b);
-      }
-      return newestFirst(a, b);
-    });
+    }).sort(
+      (a, b) =>
+        compareOrderCodesDesc(a.orderCode, b.orderCode) || a.id.localeCompare(b.id)
+    );
   }, [orders, activeTab, sourceFilter, paymentFilter, statusFilter, dateFilter, search]);
 
   // Phân trang phía client: mỗi trang tối đa ORDERS_PER_PAGE đơn
