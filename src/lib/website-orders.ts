@@ -69,6 +69,12 @@ export interface WebsiteLastSyncState {
   itemsBackfilled?: number;
   totalOrders: number | null;
   durationMs: number;
+  /** Số trang danh sách đơn đã quét trong lần đồng bộ gần nhất */
+  pagesScanned?: number;
+  /** Trang tiếp theo trong vòng quét luân phiên các trang cũ (bắt đầu từ trang 3) */
+  sweepPage?: number;
+  /** ID đơn website lớn nhất đã biết (mốc phân biệt đơn mới với lịch sử cũ) */
+  maxKnownOrderId?: number;
 }
 
 export interface WebsiteStatus {
@@ -819,6 +825,9 @@ export async function getWebsiteLastSyncState(): Promise<WebsiteLastSyncState | 
           ? null
           : Number(parsed.totalOrders) || 0,
       durationMs: Number(parsed.durationMs) || 0,
+      pagesScanned: Number(parsed.pagesScanned) || 0,
+      sweepPage: Number(parsed.sweepPage) || 3,
+      maxKnownOrderId: Number(parsed.maxKnownOrderId) || 0,
     };
   } catch {
     return null;
@@ -1000,52 +1009,102 @@ function isRedirectStatus(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
+const WEBSITE_FETCH_MAX_ATTEMPTS = 3;
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseRetryAfterMs(value: string | null): number | null {
+  if (!value) return null;
+  const seconds = Number(value.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const at = Date.parse(value);
+  if (Number.isFinite(at)) return Math.max(0, at - Date.now());
+  return null;
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
 async function fetchText(
   jar: CookieJar,
   url: string,
   init: { method?: string; headers?: Record<string, string>; body?: string },
   timeoutMs = 15000
 ): Promise<FetchTextResult> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const headers = new Headers(init.headers);
-  headers.set("User-Agent", BROWSER_USER_AGENT);
-  headers.set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
-  headers.set("Accept-Language", "vi-VN,vi;q=0.9,en;q=0.8");
-  headers.set("Cache-Control", "no-cache");
-  headers.set("Pragma", "no-cache");
-  const cookieHeader = jar.toHeader();
-  if (cookieHeader) headers.set("Cookie", cookieHeader);
+  const baseHeaders = new Headers(init.headers);
+  baseHeaders.set("User-Agent", BROWSER_USER_AGENT);
+  baseHeaders.set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+  baseHeaders.set("Accept-Language", "vi-VN,vi;q=0.9,en;q=0.8");
+  baseHeaders.set("Cache-Control", "no-cache");
+  baseHeaders.set("Pragma", "no-cache");
 
-  try {
-    const res = await fetch(url, {
-      method: init.method || "GET",
-      headers,
-      body: init.body,
-      redirect: "manual",
-      signal: controller.signal,
-    });
-    jar.absorb(collectSetCookies(res.headers));
-    const html = await res.text();
-    return {
-      status: res.status,
-      html,
-      location: res.headers.get("location"),
-      contentType: res.headers.get("content-type") || "",
-    };
-  } catch (err) {
-    if (controller.signal.aborted) {
-      throw new WebsiteError(
-        `Website không phản hồi sau ${Math.round(timeoutMs / 1000)} giây. Vui lòng thử lại.`,
-        "TIMEOUT"
-      );
+  let lastTimedOut = false;
+  let lastNetworkCode: string | undefined;
+
+  for (let attempt = 1; attempt <= WEBSITE_FETCH_MAX_ATTEMPTS; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const headers = new Headers(baseHeaders);
+    const cookieHeader = jar.toHeader();
+    if (cookieHeader) headers.set("Cookie", cookieHeader);
+
+    try {
+      const res = await fetch(url, {
+        method: init.method || "GET",
+        headers,
+        body: init.body,
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      jar.absorb(collectSetCookies(res.headers));
+
+      if (isRetryableHttpStatus(res.status) && attempt < WEBSITE_FETCH_MAX_ATTEMPTS) {
+        await res.text().catch(() => "");
+        const retryAfter = parseRetryAfterMs(res.headers.get("retry-after"));
+        const backoffMs = Math.min(8000, retryAfter ?? 600 * attempt);
+        await sleepMs(backoffMs);
+        continue;
+      }
+
+      const html = await res.text();
+      return {
+        status: res.status,
+        html,
+        location: res.headers.get("location"),
+        contentType: res.headers.get("content-type") || "",
+      };
+    } catch (err) {
+      if (controller.signal.aborted) {
+        lastTimedOut = true;
+        lastNetworkCode = undefined;
+      } else {
+        lastTimedOut = false;
+        const cause = (err as { cause?: { code?: string } })?.cause;
+        lastNetworkCode = cause?.code;
+      }
+      if (attempt < WEBSITE_FETCH_MAX_ATTEMPTS) {
+        await sleepMs(700 * attempt);
+        continue;
+      }
+    } finally {
+      clearTimeout(timer);
     }
-    const cause = (err as { cause?: { code?: string } })?.cause;
-    const code = cause?.code ? ` (${cause.code})` : "";
-    throw new WebsiteError(`Không kết nối được tới website${code}. Vui lòng kiểm tra địa chỉ mạng.`, "NETWORK_ERROR");
-  } finally {
-    clearTimeout(timer);
   }
+
+  if (lastTimedOut) {
+    throw new WebsiteError(
+      `Website không phản hồi sau ${Math.round(timeoutMs / 1000)} giây. Vui lòng thử lại.`,
+      "TIMEOUT"
+    );
+  }
+  const code = lastNetworkCode ? ` (${lastNetworkCode})` : "";
+  throw new WebsiteError(
+    `Không kết nối được tới website${code}. Vui lòng kiểm tra địa chỉ mạng.`,
+    "NETWORK_ERROR"
+  );
 }
 
 function isLoginUrl(url: string): boolean {
@@ -2069,7 +2128,15 @@ function emptyLastState(): WebsiteLastSyncState {
     itemsBackfilled: 0,
     totalOrders: null,
     durationMs: 0,
+    pagesScanned: 0,
+    sweepPage: 3,
+    maxKnownOrderId: 0,
   };
+}
+
+function parseWebsiteCardId(cardId: string): number {
+  const n = Number(String(cardId || "").trim());
+  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteSyncResult> {
@@ -2095,16 +2162,34 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
     };
   }
 
+  const previousState = await getWebsiteLastSyncState();
+
   try {
-    const list = await fetchOrderListPage(cfg, 1);
-    const cards = list.orders;
+    const firstList = await fetchOrderListPage(cfg, 1);
+    const totalPages = Math.max(1, firstList.totalPages ?? 1);
     const snapshots = await readSnapshots();
 
-    const externalIds = cards.map((c) => `${WEBSITE_EXTERNAL_ID_PREFIX}${c.id}`);
-    const existingOrders = externalIds.length
-      ? await prisma.order.findMany({ where: { externalId: { in: externalIds } } })
-      : [];
-    const existingByExternalId = new Map(existingOrders.map((o) => [o.externalId || "", o]));
+    // Mốc ID đơn lớn nhất đã biết (chỉ tăng khi đã quét đủ trang tới biên cũ).
+    // Dùng để phân biệt đơn MỚI thực sự với lịch sử ~1.200 đơn cũ chưa từng nhập.
+    let knownMaxOrderId = Number(previousState?.maxKnownOrderId) || 0;
+    if (knownMaxOrderId <= 0) {
+      for (const key of Object.keys(snapshots)) {
+        const n = Number(key);
+        if (Number.isFinite(n) && n > knownMaxOrderId) knownMaxOrderId = n;
+      }
+      const existingWebsiteRows = await prisma.order.findMany({
+        where: {
+          source: "WEBSITE",
+          externalId: { startsWith: WEBSITE_EXTERNAL_ID_PREFIX },
+        },
+        select: { externalId: true },
+      });
+      for (const row of existingWebsiteRows) {
+        const rawId = (row.externalId || "").slice(WEBSITE_EXTERNAL_ID_PREFIX.length);
+        const n = Number(rawId);
+        if (Number.isFinite(n) && n > knownMaxOrderId) knownMaxOrderId = n;
+      }
+    }
 
     let created = 0;
     let updated = 0;
@@ -2112,6 +2197,83 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
     let skipped = 0;
     let failed = 0;
     const errors: string[] = [];
+
+    const pages: Array<{ page: number; list: WebsiteParsedOrderList }> = [
+      { page: 1, list: firstList },
+    ];
+
+    // 1) Luôn kiểm tra 2 trang đầu (60 đơn mới nhất) để bắt cập nhật trạng thái nhanh.
+    // 2) Nếu có đơn mới (ID > mốc đã biết) ở trang cuối vừa quét, quét tiếp trang kế
+    //    cho tới khi hết đơn mới → không bỏ sót khi có >30 đơn mới trong một chu kỳ.
+    let frontierFailed = false;
+    let needFrontierPage = firstList.orders.some(
+      (c) => parseWebsiteCardId(c.id) > knownMaxOrderId
+    );
+    for (let page = 2; page <= totalPages && (page <= 2 || needFrontierPage); page++) {
+      try {
+        const list = await fetchOrderListPage(cfg, page);
+        pages.push({ page, list });
+        needFrontierPage = list.orders.some(
+          (c) => parseWebsiteCardId(c.id) > knownMaxOrderId
+        );
+      } catch (err) {
+        frontierFailed = true;
+        failed++;
+        if (errors.length < 8) {
+          errors.push(`Trang ${page}: ${toWebsiteErrorMessage(err)}`);
+        }
+        break;
+      }
+    }
+
+    // 3) Luân phiên quét thêm 1 trang cũ (từ trang 3 trở đi) mỗi chu kỳ để bắt
+    //    thay đổi trạng thái của các đơn đã nhập nhưng đã trôi khỏi 60 đơn đầu.
+    const scannedPageSet = new Set(pages.map((p) => p.page));
+    let nextSweepPage = 3;
+    if (totalPages >= 3) {
+      let candidate = Number(previousState?.sweepPage) || 3;
+      if (candidate < 3 || candidate > totalPages) candidate = 3;
+      while (candidate <= totalPages && scannedPageSet.has(candidate)) candidate++;
+      if (candidate > totalPages) {
+        candidate = 3;
+        while (candidate <= totalPages && scannedPageSet.has(candidate)) candidate++;
+      }
+      if (candidate <= totalPages) {
+        try {
+          const list = await fetchOrderListPage(cfg, candidate);
+          pages.push({ page: candidate, list });
+          scannedPageSet.add(candidate);
+        } catch (err) {
+          failed++;
+          if (errors.length < 8) {
+            errors.push(`Trang ${candidate}: ${toWebsiteErrorMessage(err)}`);
+          }
+        }
+        nextSweepPage = candidate + 1 > totalPages ? 3 : candidate + 1;
+      }
+    }
+
+    // Gộp thẻ đơn theo ID (đề phòng đơn dịch trang giữa các lần tải).
+    const cardMap = new Map<string, WebsiteOrderCard>();
+    for (const entry of pages) {
+      for (const card of entry.list.orders) {
+        if (!cardMap.has(card.id)) cardMap.set(card.id, card);
+      }
+    }
+    const cards = [...cardMap.values()];
+    const pagesScanned = pages.length;
+
+    let maxSeenOrderId = knownMaxOrderId;
+    for (const card of cards) {
+      const idNum = parseWebsiteCardId(card.id);
+      if (idNum > maxSeenOrderId) maxSeenOrderId = idNum;
+    }
+
+    const externalIds = cards.map((c) => `${WEBSITE_EXTERNAL_ID_PREFIX}${c.id}`);
+    const existingOrders = externalIds.length
+      ? await prisma.order.findMany({ where: { externalId: { in: externalIds } } })
+      : [];
+    const existingByExternalId = new Map(existingOrders.map((o) => [o.externalId || "", o]));
 
     for (const card of cards) {
       const externalId = `${WEBSITE_EXTERNAL_ID_PREFIX}${card.id}`;
@@ -2139,6 +2301,14 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
         continue;
       }
 
+      // Không tự nhập lịch sử cũ: chỉ tạo đơn mới có ID lớn hơn mốc đã biết.
+      if (!existing && !prevSnapshot) {
+        const idNum = parseWebsiteCardId(card.id);
+        if (idNum <= 0 || idNum <= knownMaxOrderId) {
+          continue;
+        }
+      }
+
       try {
         const detail = await fetchOrderDetail(cfg, card.id);
         const outcome = await upsertWebsiteOrder(detail, card, existing);
@@ -2161,6 +2331,13 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
 
     await writeSnapshots(snapshots);
 
+    // Chỉ nâng mốc ID khi đã quét trọn vẹn vùng đơn mới (không bị lỗi tải trang).
+    // Nếu lỗi giữa chừng, giữ mốc cũ để chu kỳ sau quét bù tiếp các đơn mới còn lại.
+    const frontierComplete = !frontierFailed && (!needFrontierPage || pagesScanned >= totalPages || scannedPageSet.has(totalPages));
+    const nextMaxKnownOrderId = frontierComplete
+      ? Math.max(knownMaxOrderId, maxSeenOrderId)
+      : knownMaxOrderId;
+
     // Bổ sung ảnh/chi tiết sản phẩm cho các đơn website cũ còn thiếu (kể cả đơn đã
     // ra khỏi 30 đơn mới nhất hoặc không còn trang chi tiết trên website).
     let itemsBackfilled = 0;
@@ -2181,13 +2358,13 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
     ]
       .filter(Boolean)
       .join(", ");
-    const message = `Đã kiểm tra ${cards.length} đơn mới nhất: ${created} đơn mới, ${updated} cập nhật, ${unchanged} không đổi${
+    const message = `Đã kiểm tra ${pagesScanned} trang (${cards.length} đơn): ${created} đơn mới, ${updated} cập nhật, ${unchanged} không đổi${
       skipped ? `, ${skipped} bỏ qua` : ""
     }${extras ? `, ${extras}` : ""}.`;
 
     const state: WebsiteLastSyncState = {
       lastAttemptAt: new Date(startedAt).toISOString(),
-      lastSuccessAt: failed === 0 ? finishedAt.toISOString() : (await getWebsiteLastSyncState())?.lastSuccessAt ?? null,
+      lastSuccessAt: failed === 0 ? finishedAt.toISOString() : previousState?.lastSuccessAt ?? null,
       lastStatus: failed === 0 ? "SUCCESS" : "PARTIAL",
       lastMessage: message,
       checked: cards.length,
@@ -2197,8 +2374,11 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
       skipped,
       failed,
       itemsBackfilled,
-      totalOrders: list.totalOrders,
+      totalOrders: firstList.totalOrders,
       durationMs,
+      pagesScanned,
+      sweepPage: nextSweepPage,
+      maxKnownOrderId: nextMaxKnownOrderId,
     };
     await writeLastSyncState(state);
 
@@ -2221,14 +2401,14 @@ async function executeWebsiteSync(trigger: WebsiteSyncTrigger): Promise<WebsiteS
       skipped,
       failed,
       itemsBackfilled,
-      totalOrders: list.totalOrders,
+      totalOrders: firstList.totalOrders,
       durationMs,
       finishedAt: finishedAt.toISOString(),
     };
   } catch (err) {
     const message = toWebsiteErrorMessage(err);
     const finishedAt = new Date();
-    const previous = await getWebsiteLastSyncState();
+    const previous = previousState ?? (await getWebsiteLastSyncState());
     const failedState: WebsiteLastSyncState = {
       ...(previous ?? emptyLastState()),
       lastAttemptAt: new Date(startedAt).toISOString(),

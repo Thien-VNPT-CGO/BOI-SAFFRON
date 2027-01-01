@@ -35,7 +35,7 @@
 Mỗi chu kỳ (hoặc khi bấm **Đồng bộ ngay**):
 
 1. Đăng nhập lại nếu chưa có phiên (GET trang đăng nhập để nhận cookie khởi tạo → POST `username`/`password` → theo dõi chuyển hướng; phát hiện lỗi qua hộp `.alert-danger`, trang đăng nhập, hoặc thông báo bảo trì).
-2. Tải **trang 1** danh sách đơn hàng (30 đơn mới nhất, website sắp xếp đơn mới nhất trước) và bóc tách từng thẻ đơn: mã đơn, tổng tiền, nhãn trạng thái, khách hàng, điện thoại, địa chỉ, phương thức và trạng thái thanh toán.
+2. Tải danh sách đơn hàng và bóc tách từng thẻ đơn: mã đơn, tổng tiền, nhãn trạng thái, khách hàng, điện thoại, địa chỉ, phương thức và trạng thái thanh toán. Mỗi chu kỳ luôn kiểm tra **2 trang đầu** (60 đơn mới nhất); nếu phát hiện đơn mới (ID lớn hơn mốc đã biết) ở trang cuối vừa quét thì tự động quét tiếp các trang sau cho tới khi hết đơn mới, nên không bỏ sót kể cả khi phát sinh hơn 30–60 đơn trong một chu kỳ. Đồng thời mỗi chu kỳ quét luân phiên thêm 1 trang cũ (từ trang 3 trở đi) để bắt thay đổi trạng thái của các đơn đã nhập đã trôi khỏi các trang đầu.
 3. So sánh “ảnh chụp nhanh” (snapshot) của thẻ đơn với snapshot đã lưu ở `WEBSITE_ORDER_SNAPSHOTS_JSON`:
    - **Đơn mới** (chưa có trong app, chưa từng nhập) → tải trang chi tiết → tạo đơn mới → ghi log `FROM_WEBSITE` → đẩy sang Google Sheets.
    - **Đơn đã có trong app nhưng thẻ đơn trên website thay đổi** (trạng thái, thanh toán, tổng tiền, thông tin khách…) → tải trang chi tiết → cập nhật đơn → ghi log → đẩy lại Google Sheets.
@@ -125,8 +125,9 @@ Lịch sử đồng bộ website ghi vào `SyncLog` với `direction = "FROM_WEB
 
 ## 8. Giới hạn & lưu ý
 
-- **Chỉ quét 30 đơn mới nhất (trang 1)** mỗi chu kỳ. Nếu website phát sinh hơn 30 đơn trong một chu kỳ, một số đơn có thể bị bỏ qua — giảm tần suất xuống **30 giây** khi cao điểm.
-- **Không tự nhập lịch sử đơn cũ** (khoảng 1.228 đơn trước đây): chỉ đơn mới phát sinh hoặc đơn đang nằm trong 30 đơn mới nhất tại thời điểm đồng bộ đầu tiên được nhập.
+- **Không bỏ sót đơn mới dù có >30 đơn trong một chu kỳ**: hệ thống quét 2 trang đầu và quét tiếp các trang kế tiếp nếu còn đơn mới (ID lớn hơn mốc đã biết). Nếu một trang lỗi giữa chừng, mốc ID chưa được nâng để chu kỳ sau tự quét bù tiếp. Khi cao điểm vẫn nên để tần suất **30–60 giây**.
+- **Cập nhật trạng thái đơn cũ**: mỗi chu kỳ quét luân phiên thêm 1 trang cũ (từ trang 3 trở đi) nên các đơn đã nhập vẫn được kiểm tra thay đổi trạng thái/thanh toán trong vòng vài chục phút.
+- **Không tự nhập lịch sử đơn cũ** (khoảng 1.200 đơn trước đây): chỉ đơn mới phát sinh (ID lớn hơn mốc đã biết) hoặc đơn đang nằm trong 60 đơn mới nhất tại thời điểm đồng bộ đầu tiên được nhập.
 - Cần **server Node.js chạy liên tục** (`npm run dev` hoặc `npm run build && npm start`) để bộ hẹn giờ nền hoạt động; không phù hợp với static export hoặc nền tảng serverless giới hạn thời gian chạy ngắn.
 - Tài khoản quản trị website được lưu dạng văn bản trong DB nội bộ (giống token Haravan / khóa Google Sheets hiện có) — hãy bảo vệ máy chủ và file `prisma/dev.db`; nên chạy app qua HTTPS khi đưa lên mạng.
 - Website có thể có cơ chế chống bot (OneShield…); nếu nhà cung cấp chặn/IP chặn đăng nhập tự động từ máy chủ, đồng bộ sẽ báo lỗi đăng nhập — khi đó cần liên hệ bên website để được hỗ trợ.
@@ -147,6 +148,6 @@ Lịch sử đồng bộ website ghi vào `SyncLog` với `direction = "FROM_WEB
 ## 10. Kiểm tra nhanh sau khi cấu hình
 
 1. Bấm **Liên kết Website** → nhập mật khẩu cấu hình → nhập tài khoản `/@admin` → **Lưu cấu hình** → **Kiểm tra kết nối** thấy thông báo “Kết nối website thành công! Hiện có … đơn hàng trên website, đơn mới nhất #…”.
-2. Bấm **Đồng bộ ngay** → thấy “Đã kiểm tra 30 đơn mới nhất: X đơn mới, Y cập nhật…” và danh sách **Lịch sử đồng bộ website gần nhất** toàn `[SUCCESS]`.
+2. Bấm **Đồng bộ ngay** → thấy “Đã kiểm tra … trang (… đơn): X đơn mới, Y cập nhật…” và danh sách **Lịch sử đồng bộ website gần nhất** toàn `[SUCCESS]`.
 3. Đóng hộp thoại → bảng đơn hàng xuất hiện các đơn mã `WEB-…` với nhãn nguồn **Web boisaffron.vn**, tab `Sheet Khách lẻ`; Google Sheets (nếu đã cấu hình) có thêm dòng tương ứng.
 4. Để kiểm tra tự động: giữ hộp thoại mở, chờ qua chu kỳ (ví dụ 60 giây) → thời điểm **Đồng bộ thành công** và số đơn **Đã nhập … đơn từ website** tự cập nhật; hoặc tạo thử đơn mới trên website và chờ đúng chu kỳ.

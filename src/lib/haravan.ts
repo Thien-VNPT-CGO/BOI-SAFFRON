@@ -368,24 +368,85 @@ export function orderMatchesHaravanBrand(
   return resolveHaravanBrandMatchSync(order, brandFilter, ctx) !== null;
 }
 
-async function haravanAdminFetchJson(cfg: HaravanConfig, url: string): Promise<any> {
-  const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${cfg.accessToken}`,
-      "Content-Type": "application/json",
-    },
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    const safeUrl = url.replace(/access_token=[^&]+/gi, "access_token=***");
-    throw new Error(`Haravan API lỗi HTTP ${res.status} (${safeUrl}): ${text.slice(0, 160)}`);
-  }
-  return res.json();
+const HARAVAN_API_TIMEOUT_MS = 20000;
+const HARAVAN_API_MAX_ATTEMPTS = 3;
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function getHaravanAdminBase(cfg: HaravanConfig): string {
-  return cfg.shopDomain ? `https://${cfg.shopDomain}/admin` : "https://apis.haravan.com/com";
+/**
+ * API REST Haravan (token private app) luôn nằm ở apis.haravan.com/com.
+ * Không dùng `{shop}.myharavan.com/admin` vì host đó trả 404 cho Bearer token.
+ * Có thể ghi đè bằng biến môi trường HARAVAN_API_BASE nếu cần.
+ */
+export function getHaravanAdminBase(_cfg?: HaravanConfig): string {
+  const override = (process.env.HARAVAN_API_BASE || "").trim().replace(/\/+$/, "");
+  return override || "https://apis.haravan.com/com";
+}
+
+/**
+ * Gọi API Haravan có timeout + tự thử lại khi lỗi mạng / 429 / 5xx.
+ * Lỗi 4xx (trừ 429) trả về ngay để không lặp vô ích.
+ */
+export async function haravanAdminFetchJson(
+  cfg: HaravanConfig,
+  url: string,
+  options?: { timeoutMs?: number; attempts?: number }
+): Promise<any> {
+  const timeoutMs = options?.timeoutMs ?? HARAVAN_API_TIMEOUT_MS;
+  const attempts = Math.max(1, options?.attempts ?? HARAVAN_API_MAX_ATTEMPTS);
+  const safeUrl = url.replace(/access_token=[^&]+/gi, "access_token=***");
+  let lastError: unknown = null;
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        headers: {
+          Authorization: `Bearer ${cfg.accessToken}`,
+          "Content-Type": "application/json",
+        },
+        cache: "no-store",
+        signal: controller.signal,
+      });
+
+      const retryableStatus =
+        res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504;
+      if (retryableStatus && attempt < attempts) {
+        await res.text().catch(() => "");
+        await sleepMs(500 * attempt);
+        continue;
+      }
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new Error(`Haravan API lỗi HTTP ${res.status} (${safeUrl}): ${text.slice(0, 160)}`);
+      }
+      return await res.json();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      // Lỗi HTTP 4xx không phải 429 → không thử lại
+      if (/^Haravan API lỗi HTTP 4\d\d\b/.test(message) && !/^Haravan API lỗi HTTP 429\b/.test(message)) {
+        throw err;
+      }
+      lastError = err;
+      if (attempt < attempts) {
+        await sleepMs(500 * attempt);
+        continue;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (lastError instanceof Error) {
+    if (lastError.name === "AbortError") {
+      throw new Error(`Haravan API không phản hồi sau ${Math.round(timeoutMs / 1000)} giây (${safeUrl}).`);
+    }
+    throw lastError;
+  }
+  throw new Error(`Không gọi được Haravan API (${safeUrl}).`);
 }
 
 /**
@@ -1332,20 +1393,7 @@ export async function pullRecentOrdersFromHaravan(limit = 50): Promise<HaravanPu
 
     for (let page = 1; page <= MAX_SCAN_PAGES && matched < safeLimit; page++) {
       const endpoint = `${getHaravanOrdersBaseUrl(cfg)}?limit=${perPage}&page=${page}`;
-      const res = await fetch(endpoint, {
-        headers: {
-          Authorization: `Bearer ${cfg.accessToken}`,
-          "Content-Type": "application/json",
-        },
-        cache: "no-store",
-      });
-
-      if (!res.ok) {
-        const text = await res.text();
-        throw new Error(`Haravan API lỗi HTTP ${res.status}: ${text.slice(0, 200)}`);
-      }
-
-      const data = await res.json();
+      const data = await haravanAdminFetchJson(cfg, endpoint);
       const pageList: HaravanOrderPayload[] = Array.isArray(data.orders) ? data.orders : [];
       scannedPages = page;
       if (pageList.length === 0) break;
